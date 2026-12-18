@@ -14,6 +14,8 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0.0"
+        // phones only (arm64) — keeps the APK small
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     // Fixed keystore so every CI build has the same signature (updates install over the old version)
