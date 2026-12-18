@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -36,14 +37,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -63,9 +66,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,15 +78,16 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 // ───────────────────────── tabs ─────────────────────────
 
 @Composable
 fun HomeTabs(act: MainActivity) {
     Scaffold(
-        containerColor = Bg,
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 listOf("🖼️" to "גלריה", "📚" to "אלבומים", "📁" to "קבצים").forEachIndexed { i, (e, t) ->
                     NavigationBarItem(
                         selected = act.tab == i, onClick = { act.tab = i },
@@ -101,6 +107,14 @@ fun HomeTabs(act: MainActivity) {
     }
 }
 
+@Composable
+fun SettingsButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick) { Icon(Icons.Filled.Settings, "הגדרות", tint = Muted) }
+}
+
+fun sizeOf(ctx: android.content.Context, items: List<MediaItem>): String? =
+    if (!Prefs.gShowSize) null else fmtSize(ctx, items.sumOf { it.size })
+
 // ───────────────────────── gallery ─────────────────────────
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -110,13 +124,15 @@ fun GalleryScreen(act: MainActivity) {
     val scope = rememberCoroutineScope()
     val media = Repo.media
     val analysis = Repo.analysis
-    val items = remember(media, analysis, act.cat) { Repo.filter(act.cat) }
+    val items = remember(media, analysis, act.cat, act.gFilter, Prefs.gNewest) { Repo.filter(act.cat, act.gFilter, Prefs.gNewest) }
     val counts = remember(media, analysis) { Cat.entries.associateWith { c -> if (c == Cat.ALL) media.size else media.count { Repo.matches(it, c) } } }
     val (done, total) = remember(media, analysis) { Repo.analysisProgress() }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var addAlbum by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
+    var filtering by remember { mutableStateOf(false) }
     BackHandler(selected.isNotEmpty()) { selected = emptySet() }
-    BackHandler(selected.isEmpty() && act.cat != Cat.ALL) { act.cat = Cat.ALL }
+    BackHandler(selected.isEmpty() && (act.cat != Cat.ALL || act.gFilter.active)) { act.cat = Cat.ALL; act.gFilter = GFilter() }
 
     // pick up new analysis results while sorting is still running
     LaunchedEffect(done < total) {
@@ -125,12 +141,19 @@ fun GalleryScreen(act: MainActivity) {
 
     Column(Modifier.fillMaxSize()) {
         if (selected.isEmpty()) {
-            TopBar("הגלריה שלי", subtitle = "${fmtNum(media.size)} פריטים")
+            TopBar("הגלריה שלי", subtitle = if (items.size == media.size) "${fmtNum(media.size)} פריטים" else "${fmtNum(items.size)} מתוך ${fmtNum(media.size)}") {
+                TextButton(onClick = { filtering = true }) {
+                    Text(if (act.gFilter.active) "סינון ●" else "סינון", color = if (act.gFilter.active) MaterialTheme.colorScheme.primary else Muted)
+                }
+                SettingsButton { settings = true }
+            }
         } else {
             val sel = items.filter { it.id in selected }
-            SelectionBar(selected.size, onClear = { selected = emptySet() }) {
+            SelectionBar(selected.size, sizeOf(ctx, sel), onClear = { selected = emptySet() },
+                onAll = { selected = items.map { it.id }.toSet() }) {
                 BarAction("📚", "לאלבום") { addAlbum = true }
                 BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
+                QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
                 BarAction("🗑️", "מחיקה") { act.trash(sel) { selected = emptySet() } }
             }
         }
@@ -159,6 +182,7 @@ fun GalleryScreen(act: MainActivity) {
             }
         }
         val empty = when {
+            act.gFilter.active -> "אין תמונות שמתאימות לסינון"
             act.cat == Cat.PEOPLE && done < total -> "עדיין ממיין… תמונות של אנשים יופיעו כאן בהדרגה"
             act.cat == Cat.DOCS && done < total -> "עדיין ממיין… מסמכים וטפסים יופיעו כאן בהדרגה"
             !Repo.loaded -> "טוען…"
@@ -167,59 +191,160 @@ fun GalleryScreen(act: MainActivity) {
         MediaGrid(items, act.galleryGrid, selected, { selected = it }, { i -> act.go(Screen.Viewer(items.map { it.id }, i)) }, empty = empty)
     }
     if (addAlbum) AddToAlbumDialog(selected) { addAlbum = false; selected = emptySet() }
+    if (settings) GallerySettings { settings = false }
+    if (filtering) FilterDialog(act.gFilter, onDismiss = { filtering = false }) {
+        act.gFilter = it; selected = emptySet(); scope.launch { act.galleryGrid.scrollToItem(0) }
+    }
+}
+
+@Composable
+fun FilterDialog(current: GFilter, onDismiss: () -> Unit, onChange: (GFilter) -> Unit) {
+    val years = remember(Repo.media) { Repo.years() }
+    val folders = remember(Repo.media) { Repo.buckets().take(30).map { it.first } }
+    val periods = listOf("הכל", "שבוע", "חודש", "3 חודשים", "שנה") + years.map { it.toString() }
+    val periodIdx = if (current.period >= 1000) 5 + years.indexOf(current.period).coerceAtLeast(0) else current.period
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("סינון הגלריה") },
+        text = {
+            Column {
+                SetChoice("סוג", listOf("הכל", "תמונות", "סרטונים"), current.type) { onChange(current.copy(type = it)) }
+                SetChoice("תקופה", periods, periodIdx) { i -> onChange(current.copy(period = if (i < 5) i else years[i - 5])) }
+                SetChoice("תיקייה", listOf("הכל") + folders, current.folder?.let { folders.indexOf(it) + 1 } ?: 0) { i ->
+                    onChange(current.copy(folder = if (i == 0) null else folders[i - 1]))
+                }
+                SetChoice("סדר", listOf("החדשות קודם", "הישנות קודם"), if (Prefs.gNewest) 0 else 1) { Prefs.gNewest = it == 0 }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("הצגה") } },
+        dismissButton = { TextButton(onClick = { onChange(GFilter()) }, enabled = current.active) { Text("איפוס") } },
+    )
 }
 
 // ───────────────────────── albums ─────────────────────────
+
+private fun albumKey(a: Album) = "a:${a.id}"
+private fun folderKey(name: String) = "b:$name"
+
+private fun itemsOfKey(key: String): List<MediaItem> = when {
+    key.startsWith("a:") -> Repo.albums.find { it.id == key.drop(2).toLong() }?.itemIds?.mapNotNull { Repo.byId[it] } ?: emptyList()
+    else -> Repo.media.filter { it.bucket.ifBlank { "אחר" } == key.drop(2) }
+}
 
 @Composable
 fun AlbumsTab(act: MainActivity) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     var creating by remember { mutableStateOf(false) }
-    val buckets = remember(Repo.media) { Repo.buckets() }
-    LazyVerticalGrid(
-        GridCells.Fixed(2),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("האלבומים שלי", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                TextButton(onClick = { creating = true }) { Text("＋ אלבום חדש") }
+    var settings by remember { mutableStateOf(false) }
+    var sel by remember { mutableStateOf(setOf<String>()) }
+    var addAlbum by remember { mutableStateOf<List<Long>?>(null) }
+    var renaming by remember { mutableStateOf<Album?>(null) }
+    var deleting by remember { mutableStateOf(false) }
+    val buckets = remember(Repo.media, Prefs.aMinFolder, Prefs.aSort) {
+        Repo.buckets().filter { it.second.size >= Prefs.aMinFolder }.let { b -> if (Prefs.aSort == 1) b.sortedBy { it.first.lowercase() } else b }
+    }
+    val albums = remember(Repo.albums, Repo.media, Prefs.aSort) {
+        when (Prefs.aSort) {
+            1 -> Repo.albums.sortedBy { it.name.lowercase() }
+            2 -> Repo.albums.sortedByDescending { a -> a.itemIds.count { Repo.byId.containsKey(it) } }
+            else -> Repo.albums
+        }
+    }
+    BackHandler(sel.isNotEmpty()) { sel = emptySet() }
+    fun toggle(k: String) { sel = if (k in sel) sel - k else sel + k }
+    fun long(k: String) { if (sel.isEmpty() && Prefs.haptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress); toggle(k) }
+    val selectedItems = remember(sel, Repo.albums, Repo.media) { sel.flatMap { itemsOfKey(it) }.distinctBy { it.id } }
+    val selAlbums = albums.filter { albumKey(it) in sel }
+
+    Column(Modifier.fillMaxSize()) {
+        if (sel.isEmpty()) {
+            TopBar("אלבומים") {
+                TextButton(onClick = { creating = true }) { Text("＋ חדש") }
+                SettingsButton { settings = true }
+            }
+        } else {
+            SelectionBar(sel.size, "${fmtNum(selectedItems.size)} פריטים" + (sizeOf(ctx, selectedItems)?.let { " · $it" } ?: ""),
+                onClear = { sel = emptySet() },
+                onAll = { sel = (albums.map { albumKey(it) } + if (Prefs.aShowFolders) buckets.map { folderKey(it.first) } else emptyList()).toSet() }) {
+                BarAction("📤", "שיתוף", selectedItems.isNotEmpty()) { shareMedia(ctx, selectedItems) }
+                QuickShareAction { pkg -> shareMedia(ctx, selectedItems, pkg) }
+                BarAction("📚", "איחוד לאלבום", selectedItems.isNotEmpty()) { addAlbum = selectedItems.map { it.id } }
+                BarAction("✏️", "שינוי שם", selAlbums.size == 1 && sel.size == 1) { renaming = selAlbums.first() }
+                BarAction("🗑️", "מחיקה", selAlbums.isNotEmpty()) { deleting = true }
             }
         }
-        if (Repo.albums.isEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(
-                    "עוד אין אלבומים. בגלריה, לחיצה ארוכה על תמונה בוחרת אותה, ואז \"לאלבום\". התמונות נשארות במקומן, האלבום רק מסדר אותן.",
-                    color = Muted, fontSize = 14.sp,
-                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(14.dp),
-                )
+        LazyVerticalGrid(
+            GridCells.Fixed(Prefs.aCols),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) { Text("האלבומים שלי", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+            if (albums.isEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text(
+                        "עוד אין אלבומים. בגלריה, לחיצה ארוכה על תמונה בוחרת אותה, ואז \"לאלבום\". התמונות נשארות במקומן, האלבום רק מסדר אותן.",
+                        color = Muted, fontSize = 14.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(CardBg).padding(14.dp),
+                    )
+                }
             }
-        }
-        items(Repo.albums, key = { "a" + it.id }) { a ->
-            val existing = a.itemIds.mapNotNull { Repo.byId[it] }
-            AlbumCard(existing.firstOrNull(), a.name, existing.size) { act.go(Screen.AlbumView(a.id)) }
-        }
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Text("תיקיות במכשיר", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
-        }
-        items(buckets, key = { "b" + it.first }) { (name, list) ->
-            AlbumCard(list.firstOrNull(), name, list.size) { act.go(Screen.Bucket(name)) }
+            items(albums, key = { albumKey(it) }) { a ->
+                val existing = a.itemIds.mapNotNull { Repo.byId[it] }
+                val k = albumKey(a)
+                AlbumCard(existing.firstOrNull(), a.name, existing.size, k in sel, sel.isNotEmpty(),
+                    onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.AlbumView(a.id)) }, onLong = { long(k) })
+            }
+            if (Prefs.aShowFolders) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text("תיקיות במכשיר", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+                }
+                items(buckets, key = { folderKey(it.first) }) { (name, list) ->
+                    val k = folderKey(name)
+                    AlbumCard(list.firstOrNull(), name, list.size, k in sel, sel.isNotEmpty(),
+                        onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.Bucket(name)) }, onLong = { long(k) })
+                }
+            }
         }
     }
     if (creating) NameDialog("אלבום חדש", ok = "יצירה", onDismiss = { creating = false }) { name ->
         Db.get(ctx).createAlbum(name); creating = false
         scope.launch { Repo.reloadAlbums(ctx) }
     }
+    if (settings) AlbumsSettings { settings = false }
+    addAlbum?.let { ids -> AddToAlbumDialog(ids) { addAlbum = null; sel = emptySet() } }
+    renaming?.let { a ->
+        NameDialog("שינוי שם האלבום", a.name, onDismiss = { renaming = null }) { n ->
+            Db.get(ctx).renameAlbum(a.id, n); renaming = null; sel = emptySet()
+            scope.launch { Repo.reloadAlbums(ctx) }
+        }
+    }
+    if (deleting) {
+        val folders = sel.count { it.startsWith("b:") }
+        ConfirmDialog(
+            "למחוק ${if (selAlbums.size == 1) "את האלבום" else "${selAlbums.size} אלבומים"}?",
+            "רק האלבומים יימחקו. התמונות עצמן נשארות בגלריה." + if (folders > 0) "\nתיקיות המכשיר שנבחרו לא יימחקו." else "",
+            "מחיקה", onDismiss = { deleting = false },
+        ) {
+            selAlbums.forEach { Db.get(ctx).deleteAlbum(it.id) }
+            deleting = false; sel = emptySet()
+            scope.launch { Repo.reloadAlbums(ctx) }
+        }
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AlbumCard(cover: MediaItem?, name: String, count: Int, onClick: () -> Unit) {
-    Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)) {
-        Thumb(cover, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)))
+fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, selecting: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+    Column(Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = onClick, onLongClick = onLong)) {
+        Box {
+            Thumb(cover, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
+                .then(if (selected) Modifier.padding(6.dp).clip(RoundedCornerShape(12.dp)) else Modifier))
+            if (selecting) Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { SelectDot(selected, 24.dp) }
+        }
         Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp, start = 4.dp))
         Text("${fmtNum(count)} פריטים", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(start = 4.dp))
     }
@@ -231,14 +356,17 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
     val scope = rememberCoroutineScope()
     val album = Repo.albums.find { it.id == s.albumId }
     if (album == null) { LaunchedEffect(Unit) { act.back() }; return }
-    val items = remember(album, Repo.media) { album.itemIds.mapNotNull { Repo.byId[it] }.sortedByDescending { it.date } }
+    val items = remember(album, Repo.media, Prefs.gNewest) {
+        album.itemIds.mapNotNull { Repo.byId[it] }.sortedByDescending { it.date }.let { if (Prefs.gNewest) it else it.asReversed() }
+    }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var addAlbum by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
     BackHandler(selected.isNotEmpty()) { selected = emptySet() }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding()) {
         if (selected.isEmpty()) {
             TopBar(album.name, "${fmtNum(items.size)} פריטים", onBack = { act.back() }) {
                 Box {
@@ -246,19 +374,24 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("שינוי שם") }, { menu = false; renaming = true })
                         DropdownMenuItem({ Text("שיתוף כל האלבום") }, { menu = false; shareMedia(ctx, items) })
-                        DropdownMenuItem({ Text("מחיקת האלבום") }, { menu = false; deleting = true })
+                        quickTarget(ctx)?.let { t ->
+                            DropdownMenuItem({ Text("שליחת כל האלבום ב${t.first}") }, { menu = false; shareMedia(ctx, items, t.second) })
+                        }
+                        DropdownMenuItem({ Text("הגדרות תצוגה") }, { menu = false; settings = true })
+                        DropdownMenuItem({ Text("מחיקת האלבום", color = Danger) }, { menu = false; deleting = true })
                     }
                 }
             }
         } else {
             val sel = items.filter { it.id in selected }
-            SelectionBar(selected.size, onClear = { selected = emptySet() }) {
+            SelectionBar(selected.size, sizeOf(ctx, sel), onClear = { selected = emptySet() }, onAll = { selected = items.map { it.id }.toSet() }) {
                 BarAction("➖", "הסרה") {
                     Db.get(ctx).removeFromAlbum(album.id, selected); selected = emptySet()
                     scope.launch { Repo.reloadAlbums(ctx) }
                 }
                 BarAction("📚", "לאלבום") { addAlbum = true }
                 BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
+                QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
                 BarAction("🗑️", "מחיקה") { act.trash(sel) { selected = emptySet() } }
             }
         }
@@ -266,6 +399,7 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
             empty = "האלבום ריק. בחר תמונות בגלריה בלחיצה ארוכה והוסף אותן לכאן.")
     }
     if (addAlbum) AddToAlbumDialog(selected) { addAlbum = false; selected = emptySet() }
+    if (settings) GallerySettings { settings = false }
     if (renaming) NameDialog("שינוי שם האלבום", album.name, onDismiss = { renaming = false }) { n ->
         Db.get(ctx).renameAlbum(album.id, n); renaming = false
         scope.launch { Repo.reloadAlbums(ctx) }
@@ -283,23 +417,38 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
 @Composable
 fun BucketScreen(act: MainActivity, s: Screen.Bucket) {
     val ctx = LocalContext.current
-    val items = remember(Repo.media, s.name) { Repo.media.filter { it.bucket.ifBlank { "אחר" } == s.name } }
+    val items = remember(Repo.media, s.name, Prefs.gNewest) {
+        Repo.media.filter { it.bucket.ifBlank { "אחר" } == s.name }.let { if (Prefs.gNewest) it else it.asReversed() }
+    }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var addAlbum by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf(false) }
     BackHandler(selected.isNotEmpty()) { selected = emptySet() }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        if (selected.isEmpty()) TopBar(s.name, "${fmtNum(items.size)} פריטים · תיקייה במכשיר", onBack = { act.back() })
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding()) {
+        if (selected.isEmpty()) TopBar(s.name, "${fmtNum(items.size)} פריטים · תיקייה במכשיר", onBack = { act.back() }) {
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("פתיחה בקבצים") }, { menu = false; act.openInFiles(items.firstOrNull()?.let { File(it.data).parentFile }) })
+                    DropdownMenuItem({ Text("שיתוף כל התיקייה") }, { menu = false; shareMedia(ctx, items) })
+                    DropdownMenuItem({ Text("הגדרות תצוגה") }, { menu = false; settings = true })
+                }
+            }
+        }
         else {
             val sel = items.filter { it.id in selected }
-            SelectionBar(selected.size, onClear = { selected = emptySet() }) {
+            SelectionBar(selected.size, sizeOf(ctx, sel), onClear = { selected = emptySet() }, onAll = { selected = items.map { it.id }.toSet() }) {
                 BarAction("📚", "לאלבום") { addAlbum = true }
                 BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
+                QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
                 BarAction("🗑️", "מחיקה") { act.trash(sel) { selected = emptySet() } }
             }
         }
         MediaGrid(items, s.grid, selected, { selected = it }, { i -> act.go(Screen.Viewer(items.map { it.id }, i)) })
     }
     if (addAlbum) AddToAlbumDialog(selected) { addAlbum = false; selected = emptySet() }
+    if (settings) GallerySettings { settings = false }
 }
 
 // ───────────────────────── viewer ─────────────────────────
@@ -314,6 +463,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
     var chrome by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf(false) }
     var addAlbum by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     LaunchedEffect(pager.currentPage) { zoomed = false }
     val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
 
@@ -333,6 +483,15 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                     Text(fmtDate(cur.date), color = Color.White, fontWeight = FontWeight.SemiBold)
                     Text(cur.bucket, color = Color(0xCCFFFFFF), fontSize = 12.sp)
                 }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד", tint = Color.White) }
+                    DropdownMenu(menu, { menu = false }) {
+                        if (!cur.isVideo) DropdownMenuItem({ Text("עריכה") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_EDIT) })
+                        if (!cur.isVideo) DropdownMenuItem({ Text("הגדרה בתור… (רקע / איש קשר)") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_ATTACH_DATA) })
+                        DropdownMenuItem({ Text("פתיחה באמצעות…") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_VIEW) })
+                        DropdownMenuItem({ Text("הצגה בתיקייה (קבצים)") }, { menu = false; act.openInFiles(File(cur.data).parentFile) })
+                    }
+                }
             }
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).navigationBarsPadding()
@@ -340,6 +499,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 ViewerAction("📤", "שיתוף") { shareMedia(ctx, listOf(cur)) }
+                quickTarget(ctx)?.let { t -> ViewerAction(if (t.second == "com.whatsapp") "🟢" else "⚡", t.first) { shareMedia(ctx, listOf(cur), t.second) } }
                 ViewerAction("📚", "לאלבום") { addAlbum = true }
                 ViewerAction("ℹ️", "פרטים") { info = true }
                 ViewerAction("🗑️", "מחיקה") { act.trash(listOf(cur)) }
@@ -353,7 +513,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
 @Composable
 private fun ViewerAction(emoji: String, label: String, onClick: () -> Unit) {
     Column(
-        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 4.dp),
+        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(emoji, fontSize = 20.sp)

@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
     var stack by mutableStateOf(listOf<Screen>(Screen.Home))
     var tab by mutableIntStateOf(0)
     var cat by mutableStateOf(Cat.ALL)
+    var gFilter by mutableStateOf(GFilter())
     var resumeTick by mutableIntStateOf(0)
     var hasMedia by mutableStateOf(false)
     val galleryGrid = LazyGridState()
@@ -61,6 +62,18 @@ class MainActivity : ComponentActivity() {
     var filesPath by mutableStateOf(listOf<File>())
     var filesKind by mutableStateOf<FileKind?>(null)
     var filesQuery by mutableStateOf("")
+    var filesType by mutableIntStateOf(0)          // quick type filter on file lists
+    var clip by mutableStateOf(listOf<File>())     // files waiting to be pasted
+    var clipMove by mutableStateOf(false)
+
+    /** Jump from a photo to its folder in the files tab */
+    fun openInFiles(dir: File?) {
+        if (dir == null || !dir.isDirectory) { toast(this, "התיקייה לא נמצאה"); return }
+        filesQuery = ""; filesKind = null; filesType = 0
+        filesPath = listOf(dir)
+        tab = 2
+        stack = listOf(Screen.Home)
+    }
 
     private var afterTrash: (() -> Unit)? = null
     private var reloadJob: Job? = null

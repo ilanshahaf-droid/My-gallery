@@ -1,15 +1,22 @@
 package com.ilan.gallery
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.text.format.Formatter
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,9 +51,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,34 +66,68 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.roundToInt
 
-val Accent = Color(0xFF4F6FE8)
-val Bg = Color(0xFFF6F7FB)
-val Muted = Color(0xFF6B7080)
 val he: Locale = Locale("he")
+val AppScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+val Muted: Color @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.onSurfaceVariant
+val CardBg: Color @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.surface
+val Placeholder: Color @Composable @ReadOnlyComposable get() = MaterialTheme.colorScheme.surfaceVariant
+val Danger = Color(0xFFD93A3A)
 
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Accent, background = Bg, surface = Color.White,
-            secondaryContainer = Color(0xFFE3E8FC), onSecondaryContainer = Color(0xFF1D2A6B),
+    val dark = when (Prefs.theme) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+    val accent = Accents.getOrElse(Prefs.accent) { Accents[0] }
+    val scheme = if (dark) darkColorScheme(
+        primary = accent, onPrimary = Color.White,
+        background = Color(0xFF111318), surface = Color(0xFF1C1E25), surfaceVariant = Color(0xFF2A2D36),
+        onBackground = Color(0xFFE6E7EC), onSurface = Color(0xFFE6E7EC), onSurfaceVariant = Color(0xFFA2A7B6),
+        secondaryContainer = accent.copy(alpha = 0.30f), onSecondaryContainer = Color.White,
+        surfaceContainer = Color(0xFF1C1E25),
+    ) else lightColorScheme(
+        primary = accent, onPrimary = Color.White,
+        background = Color(0xFFF6F7FB), surface = Color.White, surfaceVariant = Color(0xFFE4E6EE),
+        onSurfaceVariant = Color(0xFF6B7080),
+        secondaryContainer = accent.copy(alpha = 0.16f), onSecondaryContainer = Color(0xFF1B1F2E),
+        surfaceContainer = Color.White,
+    )
+    val ctx = LocalContext.current
+    LaunchedEffect(dark) {
+        val t = android.graphics.Color.TRANSPARENT
+        (ctx as? ComponentActivity)?.enableEdgeToEdge(
+            statusBarStyle = if (dark) SystemBarStyle.dark(t) else SystemBarStyle.light(t, t),
+            navigationBarStyle = if (dark) SystemBarStyle.dark(t) else SystemBarStyle.light(t, t),
         )
-    ) {
+        (ctx as? Activity)?.window?.decorView?.setBackgroundColor(scheme.background.toArgb())
+    }
+    MaterialTheme(colorScheme = scheme) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) { content() }
     }
 }
@@ -100,19 +144,83 @@ fun fmtDuration(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
-fun shareMedia(ctx: Context, items: List<MediaItem>) {
-    if (items.isEmpty()) return
-    val uris = ArrayList<Uri>(items.map { it.uri })
+fun dayLabel(ms: Long): String {
+    val c = Calendar.getInstance()
+    val nowY = c.get(Calendar.YEAR); val nowD = c.get(Calendar.DAY_OF_YEAR)
+    c.timeInMillis = ms
+    val y = c.get(Calendar.YEAR); val d = c.get(Calendar.DAY_OF_YEAR)
+    if (y == nowY && d == nowD) return "היום"
+    val yc = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+    if (y == yc.get(Calendar.YEAR) && d == yc.get(Calendar.DAY_OF_YEAR)) return "אתמול"
+    return SimpleDateFormat(if (y == nowY) "EEEE, d בMMMM" else "EEEE, d בMMMM yyyy", he).format(Date(ms))
+}
+
+// ───────────────────────── sharing & connections ─────────────────────────
+
+fun fileUri(ctx: Context, f: File): Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+
+private fun shareDir(ctx: Context): File = File(ctx.cacheDir, "share").apply {
+    mkdirs()
+    listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 3_600_000) it.deleteRecursively() }
+}
+
+/** Smaller JPEG copy for sharing (max 1920px, no location data) */
+private fun reducedCopy(ctx: Context, m: MediaItem): File {
+    val bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, m.uri)) { dec, info, _ ->
+        val w = info.size.width; val h = info.size.height
+        val s = 1920f / max(w, h)
+        if (s < 1f) dec.setTargetSize((w * s).roundToInt().coerceAtLeast(1), (h * s).roundToInt().coerceAtLeast(1))
+        dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    }
+    val out = File(shareDir(ctx), m.name.substringBeforeLast('.').ifBlank { "photo" } + "_" + m.id + ".jpg")
+    out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+    bmp.recycle()
+    return out
+}
+
+fun quickTarget(ctx: Context): Pair<String, String>? =
+    QuickTargets.getOrNull(Prefs.quickTarget)?.takeIf { it.second.isNotEmpty() && isInstalled(ctx, it.second) }
+
+fun sendUris(ctx: Context, uris: ArrayList<Uri>, mime: String, pkg: String?) {
+    if (uris.isEmpty()) return
     val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
     else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-    i.type = when {
-        items.all { !it.isVideo } -> "image/*"
-        items.all { it.isVideo } -> "video/*"
-        else -> "*/*"
-    }
+    i.type = mime
     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    ctx.startActivity(Intent.createChooser(i, "שיתוף"))
+    try {
+        if (pkg != null) ctx.startActivity(i.setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        else ctx.startActivity(Intent.createChooser(i, "שיתוף"))
+    } catch (e: Exception) { toast(ctx, "לא ניתן לשתף") }
 }
+
+fun shareMedia(ctx: Context, items: List<MediaItem>, pkg: String? = null) {
+    if (items.isEmpty()) return
+    val mime = when { items.all { !it.isVideo } -> "image/*"; items.all { it.isVideo } -> "video/*"; else -> "*/*" }
+    if (!Prefs.shareReduced || items.all { it.isVideo }) {
+        sendUris(ctx, ArrayList(items.map { it.uri }), mime, pkg); return
+    }
+    if (items.size > 3) toast(ctx, "מכין ${items.size} תמונות לשיתוף…")
+    AppScope.launch {
+        val uris = withContext(Dispatchers.IO) {
+            ArrayList(items.map { m ->
+                if (m.isVideo || m.mime == "image/gif") m.uri
+                else try { fileUri(ctx, reducedCopy(ctx, m)) } catch (e: Exception) { m.uri }
+            })
+        }
+        sendUris(ctx, uris, mime, pkg)
+    }
+}
+
+/** Opens one photo/video in another app: view, edit, or "set as" (wallpaper / contact photo) */
+fun openMediaWith(ctx: Context, m: MediaItem, action: String) {
+    val i = Intent(action).setDataAndType(m.uri, m.mime.ifBlank { if (m.isVideo) "video/*" else "image/*" })
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    if (action == Intent.ACTION_ATTACH_DATA) i.putExtra("mimeType", m.mime)
+    val title = when (action) { Intent.ACTION_EDIT -> "עריכה באמצעות"; Intent.ACTION_ATTACH_DATA -> "הגדרה בתור"; else -> "פתיחה באמצעות" }
+    try { ctx.startActivity(Intent.createChooser(i, title)) } catch (e: Exception) { toast(ctx, "אין אפליקציה מתאימה") }
+}
+
+// ───────────────────────── common pieces ─────────────────────────
 
 @Composable
 fun TopBar(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
@@ -124,7 +232,7 @@ fun TopBar(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null
         else Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) Text(subtitle, fontSize = 13.sp, color = Muted, maxLines = 1)
+            if (subtitle != null) Text(subtitle, fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         actions()
     }
@@ -148,7 +256,7 @@ fun ConfirmDialog(title: String, body: String, ok: String, onDismiss: () -> Unit
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(body) },
-        confirmButton = { TextButton(onClick = onOk) { Text(ok, color = Color(0xFFD93A3A)) } },
+        confirmButton = { TextButton(onClick = onOk) { Text(ok, color = Danger) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
     )
 }
@@ -162,7 +270,7 @@ fun AddToAlbumDialog(ids: Collection<Long>, onDone: () -> Unit) {
     fun addTo(albumId: Long, name: String) {
         Db.get(ctx).addToAlbum(albumId, ids)
         scope.launch { Repo.reloadAlbums(ctx) }
-        toast(ctx, "נוסף לאלבום \"$name\"")
+        toast(ctx, "${fmtNum(ids.size)} פריטים נוספו ל\"$name\"")
         onDone()
     }
     if (creating) {
@@ -177,7 +285,7 @@ fun AddToAlbumDialog(ids: Collection<Long>, onDone: () -> Unit) {
         text = {
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 item {
-                    Text("＋  אלבום חדש", color = Accent, fontWeight = FontWeight.Bold,
+                    Text("＋  אלבום חדש", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold,
                         modifier = Modifier.fillMaxWidth().clickable { creating = true }.padding(vertical = 14.dp))
                     HorizontalDivider()
                 }
@@ -201,7 +309,7 @@ fun AddToAlbumDialog(ids: Collection<Long>, onDone: () -> Unit) {
 
 @Composable
 fun Thumb(m: MediaItem?, modifier: Modifier) {
-    Box(modifier.background(Color(0xFFE4E6EE))) {
+    Box(modifier.background(Placeholder)) {
         if (m != null) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current).data(m.uri).size(360).build(),
@@ -211,12 +319,42 @@ fun Thumb(m: MediaItem?, modifier: Modifier) {
     }
 }
 
+// ───────────────────────── photo grid ─────────────────────────
+
 private sealed class GridEntry {
-    data class Header(val label: String) : GridEntry()
+    data class Header(val key: String, val label: String, val big: Boolean, val ids: List<Long>) : GridEntry()
     data class Cell(val item: MediaItem, val index: Int) : GridEntry()
 }
 
-/** Photo grid grouped by month, with long-press multi-select */
+private fun buildEntries(items: List<MediaItem>, group: Int): List<GridEntry> {
+    val out = ArrayList<GridEntry>(items.size + 64)
+    if (group == 2) { items.forEachIndexed { i, m -> out += GridEntry.Cell(m, i) }; return out }
+    val cal = Calendar.getInstance()
+    fun monthKey(ms: Long): Int { cal.timeInMillis = ms; return cal.get(Calendar.YEAR) * 100 + cal.get(Calendar.MONTH) }
+    fun dayKey(ms: Long): Int { cal.timeInMillis = ms; return cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR) }
+    var i = 0
+    while (i < items.size) {
+        val mk = monthKey(items[i].date)
+        var j = i
+        while (j < items.size && monthKey(items[j].date) == mk) j++
+        out += GridEntry.Header("m$mk", monthLabel(items[i].date), true, items.subList(i, j).map { it.id })
+        if (group == 0) {
+            var d = i
+            while (d < j) {
+                val dk = dayKey(items[d].date)
+                var e = d
+                while (e < j && dayKey(items[e].date) == dk) e++
+                out += GridEntry.Header("d$dk", dayLabel(items[d].date), false, items.subList(d, e).map { it.id })
+                for (k in d until e) out += GridEntry.Cell(items[k], k)
+                d = e
+            }
+        } else for (k in i until j) out += GridEntry.Cell(items[k], k)
+        i = j
+    }
+    return out
+}
+
+/** Photo grid grouped by month / day, with long-press multi-select */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaGrid(
@@ -228,67 +366,74 @@ fun MediaGrid(
     modifier: Modifier = Modifier,
     empty: String = "אין כאן עדיין תמונות",
 ) {
-    val entries = remember(items) {
-        val out = ArrayList<GridEntry>(items.size + 24)
-        var last = ""
-        items.forEachIndexed { i, m ->
-            val label = monthLabel(m.date)
-            if (label != last) { out += GridEntry.Header(label); last = label }
-            out += GridEntry.Cell(m, i)
-        }
-        out
-    }
+    val group = Prefs.gGroup
+    val entries = remember(items, group) { buildEntries(items, group) }
+    val haptic = LocalHapticFeedback.current
     if (items.isEmpty()) {
         Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(empty, color = Muted) }
         return
     }
+    val selecting = selected.isNotEmpty()
+    val shape = RoundedCornerShape(if (Prefs.gRound) 6.dp else 0.dp)
     LazyVerticalGrid(
-        columns = GridCells.Fixed(4),
+        columns = GridCells.Fixed(Prefs.gCols),
         state = state,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 2.dp, end = 2.dp, bottom = 12.dp),
     ) {
         items(
             entries,
-            key = { e -> if (e is GridEntry.Header) "h" + e.label else "c" + (e as GridEntry.Cell).item.id },
+            key = { e -> if (e is GridEntry.Header) e.key else "c" + (e as GridEntry.Cell).item.id },
             span = { e -> if (e is GridEntry.Header) GridItemSpan(maxLineSpan) else GridItemSpan(1) },
             contentType = { e -> if (e is GridEntry.Header) 0 else 1 },
         ) { e ->
             when (e) {
-                is GridEntry.Header -> Text(
-                    e.label, fontWeight = FontWeight.Bold, fontSize = 15.sp,
-                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 6.dp),
-                )
+                is GridEntry.Header -> {
+                    val all = selecting && e.ids.all { it in selected }
+                    val canSelect = selecting && Prefs.gHeaderSelect
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .then(if (canSelect) Modifier.clickable { onSelect(if (all) selected - e.ids.toSet() else selected + e.ids) } else Modifier)
+                            .padding(start = 12.dp, end = 12.dp, top = if (e.big) 18.dp else 10.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            e.label, modifier = Modifier.weight(1f),
+                            fontWeight = if (e.big) FontWeight.Bold else FontWeight.SemiBold,
+                            fontSize = if (e.big) 18.sp else 14.sp,
+                            color = if (e.big) MaterialTheme.colorScheme.onBackground else Muted,
+                        )
+                        if (canSelect) SelectDot(all, 20.dp)
+                    }
+                }
                 is GridEntry.Cell -> {
                     val m = e.item
                     val sel = m.id in selected
                     Box(
-                        Modifier.padding(1.5.dp).aspectRatio(1f).clip(RoundedCornerShape(4.dp))
+                        Modifier.padding(1.5.dp).aspectRatio(1f).clip(shape)
                             .combinedClickable(
                                 onClick = {
-                                    if (selected.isNotEmpty()) onSelect(if (sel) selected - m.id else selected + m.id)
+                                    if (selecting) onSelect(if (sel) selected - m.id else selected + m.id)
                                     else onOpen(e.index)
                                 },
-                                onLongClick = { onSelect(if (sel) selected - m.id else selected + m.id) },
+                                onLongClick = {
+                                    if (!selecting && Prefs.haptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onSelect(if (sel) selected - m.id else selected + m.id)
+                                },
                             )
                     ) {
                         Thumb(m, Modifier.fillMaxSize().then(if (sel) Modifier.padding(8.dp).clip(RoundedCornerShape(6.dp)) else Modifier))
-                        if (m.isVideo) {
+                        if (m.isVideo && Prefs.gShowDur) {
                             Row(Modifier.align(Alignment.BottomStart).padding(4.dp)
                                 .background(Color(0x88000000), RoundedCornerShape(6.dp)).padding(horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
                                 Text(fmtDuration(m.duration), color = Color.White, fontSize = 11.sp)
                             }
+                        } else if (m.isVideo) {
+                            Icon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(4.dp).size(18.dp))
                         }
-                        if (selected.isNotEmpty()) {
-                            Box(
-                                Modifier.align(Alignment.TopEnd).padding(5.dp).size(22.dp).clip(CircleShape)
-                                    .background(if (sel) Accent else Color(0x55000000))
-                                    .border(1.5.dp, Color.White, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) { if (sel) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(15.dp)) }
-                        }
+                        if (selecting) Box(Modifier.align(Alignment.TopEnd).padding(5.dp)) { SelectDot(sel, 22.dp) }
                     }
                 }
             }
@@ -296,27 +441,49 @@ fun MediaGrid(
     }
 }
 
-/** Bar shown instead of the title while photos are selected */
 @Composable
-fun SelectionBar(count: Int, onClear: () -> Unit, actions: @Composable () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        TextButton(onClick = onClear) { Text("ביטול") }
-        Text("נבחרו ${fmtNum(count)}", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        actions()
+fun SelectDot(on: Boolean, size: androidx.compose.ui.unit.Dp) {
+    Box(
+        Modifier.size(size).clip(CircleShape)
+            .background(if (on) MaterialTheme.colorScheme.primary else Color(0x55000000))
+            .border(1.5.dp, Color.White, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) { if (on) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(size * 0.68f)) }
+}
+
+/** Shown instead of the title while items are selected: count (+size) on top, actions below */
+@Composable
+fun SelectionBar(count: Int, sizeText: String?, onClear: () -> Unit, onAll: (() -> Unit)?, actions: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onClear) { Text("ביטול") }
+            Column(Modifier.weight(1f)) {
+                Text("נבחרו ${fmtNum(count)}", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                if (sizeText != null) Text(sizeText, fontSize = 12.sp, color = Muted)
+            }
+            if (onAll != null) TextButton(onClick = onAll) { Text("בחירת הכל") }
+        }
+        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) { actions() }
     }
 }
 
 @Composable
-fun BarAction(emoji: String, label: String, onClick: () -> Unit) {
+fun BarAction(emoji: String, label: String, enabled: Boolean = true, onClick: () -> Unit) {
     Column(
-        Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 4.dp),
+        Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(emoji, fontSize = 18.sp)
-        Text(label, fontSize = 11.sp, color = Muted)
+        Text(emoji, fontSize = 20.sp, color = if (enabled) Color.Unspecified else Muted)
+        Text(label, fontSize = 11.sp, color = if (enabled) MaterialTheme.colorScheme.onBackground else Muted)
     }
+}
+
+/** Quick-share button (e.g. WhatsApp) when one is set in the settings and installed */
+@Composable
+fun QuickShareAction(onShare: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val t = quickTarget(ctx) ?: return
+    val emoji = when (t.second) { "com.whatsapp" -> "🟢"; "com.google.android.gm" -> "✉️"; "com.microsoft.skydrive" -> "☁️"; else -> "📤" }
+    BarAction(emoji, t.first) { onShare(t.second) }
 }

@@ -45,6 +45,22 @@ data class Analysis(val faces: Int, val bigFace: Float, val textLines: Int, val 
 
 data class Album(val id: Long, val name: String, val itemIds: List<Long>)
 
+/** Extra gallery filters: type 0 all / 1 photos / 2 videos; period 0 all, 1 week, 2 month, 3 three months, 4 year, or a calendar year */
+data class GFilter(val type: Int = 0, val period: Int = 0, val folder: String? = null) {
+    val active get() = type != 0 || period != 0 || folder != null
+    fun fromMs(): Long? {
+        val day = 86_400_000L
+        val now = System.currentTimeMillis()
+        return when (period) { 1 -> now - 7 * day; 2 -> now - 30 * day; 3 -> now - 91 * day; 4 -> now - 365 * day; else -> null }
+    }
+    fun yearRange(): LongRange? {
+        if (period < 1000) return null
+        val c = java.util.Calendar.getInstance(); c.clear(); c.set(period, 0, 1)
+        val a = c.timeInMillis; c.set(period + 1, 0, 1)
+        return a until c.timeInMillis
+    }
+}
+
 enum class Cat(val title: String) {
     ALL("הכל"), CAMERA("מצלמה"), PEOPLE("אנשים"), DOCS("מסמכים וטפסים"),
     SCREENSHOTS("צילומי מסך"), WHATSAPP("וואטסאפ"), VIDEOS("סרטונים"), DOWNLOADS("הורדות")
@@ -122,7 +138,23 @@ object Repo {
         Cat.DOWNLOADS -> m.isDownload
     }
 
-    fun filter(c: Cat): List<MediaItem> = if (c == Cat.ALL) media else media.filter { matches(it, c) }
+    fun filter(c: Cat, f: GFilter = GFilter(), newest: Boolean = true): List<MediaItem> {
+        var list = if (c == Cat.ALL) media else media.filter { matches(it, c) }
+        if (f.active) {
+            val from = f.fromMs()
+            val yr = f.yearRange()
+            list = list.filter { m ->
+                (f.type == 0 || (f.type == 1 && !m.isVideo) || (f.type == 2 && m.isVideo)) &&
+                    (from == null || m.date >= from) &&
+                    (yr == null || m.date in yr) &&
+                    (f.folder == null || m.bucket.ifBlank { "אחר" } == f.folder)
+            }
+        }
+        return if (newest) list else list.asReversed()
+    }
+
+    fun years(): List<Int> = media.map { java.util.Calendar.getInstance().apply { timeInMillis = it.date }.get(java.util.Calendar.YEAR) }
+        .distinct().sortedDescending()
 
     /** Photos still waiting for on-device analysis */
     fun analysisProgress(): Pair<Int, Int> {

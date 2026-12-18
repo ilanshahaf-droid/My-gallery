@@ -23,6 +23,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class GalleryApp : Application(), ImageLoaderFactory {
+    override fun onCreate() {
+        super.onCreate()
+        Prefs.init(this)
+    }
+
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .components { add(VideoFrameDecoder.Factory()) }
         .crossfade(true)
