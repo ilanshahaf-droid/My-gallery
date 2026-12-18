@@ -98,6 +98,7 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
 
     companion object {
         fun start(ctx: Context) {
+            if (!Prefs.autoSort) return
             WorkManager.getInstance(ctx).enqueueUniqueWork(
                 "analyze", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<AnalyzeWorker>().build()
             )

@@ -1,8 +1,11 @@
 package com.ilan.gallery
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,29 +18,39 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +61,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.lifecycleScope
+import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
@@ -69,6 +87,15 @@ private class PBool(private val key: String, private val def: Boolean) : ReadWri
     }
 }
 
+private class PStr(private val key: String, private val def: String) : ReadWriteProperty<Any?, String> {
+    private var st: MutableState<String>? = null
+    private fun s() = st ?: mutableStateOf(Prefs.sp.getString(key, def) ?: def).also { st = it }
+    override fun getValue(thisRef: Any?, property: KProperty<*>) = s().value
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: String) {
+        s().value = value; Prefs.sp.edit().putString(key, value).apply()
+    }
+}
+
 val Accents = listOf(
     Color(0xFF4F6FE8), Color(0xFF1E9E74), Color(0xFF8E4FE0),
     Color(0xFFE0654F), Color(0xFFD6457A), Color(0xFF3D7FA3), Color(0xFF55606E),
@@ -80,35 +107,65 @@ val QuickTargets = listOf(
     "OneDrive" to "com.microsoft.skydrive", "Google Drive" to "com.google.android.apps.docs",
 )
 
+/** Cloud apps we connect to — always opened in their own app, with their own look */
+data class CloudApp(val name: String, val pkg: String, val emoji: String, val color: Color)
+val CloudApps = listOf(
+    CloudApp("OneDrive", "com.microsoft.skydrive", "☁️", Color(0xFF0F6CBD)),
+    CloudApp("Google Drive", "com.google.android.apps.docs", "🔺", Color(0xFF1E8E3E)),
+)
+
 fun isInstalled(ctx: Context, pkg: String): Boolean = pkg.isNotEmpty() && try {
     ctx.packageManager.getPackageInfo(pkg, 0); true
 } catch (_: PackageManager.NameNotFoundException) { false }
+
+/** Opens an app (its own interface); if it isn't installed, opens its Play Store page */
+fun launchApp(ctx: Context, pkg: String) {
+    val i = ctx.packageManager.getLaunchIntentForPackage(pkg)
+    try {
+        if (i != null) ctx.startActivity(i)
+        else ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg")))
+    } catch (e: Exception) { toast(ctx, "לא ניתן לפתוח") }
+}
+
+fun appLabel(ctx: Context, pkg: String): String = try {
+    ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0)).toString()
+} catch (_: Exception) { pkg }
 
 object Prefs {
     lateinit var sp: SharedPreferences
     fun init(ctx: Context) { sp = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
 
-    // design (all tabs)
+    // general
     var theme by PInt("theme", 0)              // 0 system, 1 light, 2 dark
     var accent by PInt("accent", 0)
-    var haptic by PBool("haptic", true)        // vibrate when selection starts
-    var quickTarget by PInt("quick_target", 1) // index in QuickTargets
+    var haptic by PBool("haptic", true)
+    var quickTarget by PInt("quick_target", 1)
 
-    // gallery
+    // gallery — view
     var gCols by PInt("g_cols", 4)
     var gGroup by PInt("g_group", 0)           // 0 days, 1 months, 2 none
     var gNewest by PBool("g_newest", true)
     var gShowDur by PBool("g_dur", true)
     var gRound by PBool("g_round", true)
+    var gExternalPlayer by PBool("g_ext_player", false)
+    var gEditorPkg by PStr("g_editor", "")
+    // gallery — selection / sharing
     var gHeaderSelect by PBool("g_header_select", true)
     var gShowSize by PBool("g_show_size", true)
     var shareReduced by PBool("share_reduced", false)
+    // gallery — on-device sorting
+    var autoSort by PBool("auto_sort", true)
+    var docSense by PInt("doc_sense", 1)       // 0 low, 1 normal, 2 high
 
     // albums
     var aCols by PInt("a_cols", 2)
     var aSort by PInt("a_sort", 0)             // 0 newest, 1 name, 2 size
     var aShowFolders by PBool("a_folders", true)
-    var aMinFolder by PInt("a_min_folder", 0)  // hide device folders with fewer items
+    var aMinFolder by PInt("a_min_folder", 0)
+    var aMerge by PBool("a_merge", true)       // folders with the same name shown as one
+    var aCovers by PBool("a_covers", true)
+    var aEssentialOn by PBool("a_essential_on", false)
+    var aEssential by PStr("a_essential", "")  // keys, one per line
 
     // files
     var fHidden by PBool("f_hidden", false)
@@ -116,10 +173,18 @@ object Prefs {
     var fSort by PInt("f_sort", 0)             // 0 name, 1 date, 2 size, 3 type
     var fDesc by PBool("f_desc", false)
     var fSelectDirs by PBool("f_select_dirs", true)
-    var fZip by PBool("f_zip", false)          // share several files as one zip
+    var fZip by PBool("f_zip", false)
+    var fInAppViewer by PBool("f_in_app_viewer", true)
+    var fShowCats by PBool("f_home_cats", true)
+    var fShowRecent by PBool("f_home_recent", true)
+    var fShowStorage by PBool("f_home_storage", true)
+    var fShowQuick by PBool("f_home_quick", true)
+    var fShowCloud by PBool("f_home_cloud", true)
+
+    val essentials: Set<String> get() = aEssential.split('\n').filter { it.isNotBlank() }.toSet()
 }
 
-// ───────────────────────── settings sheet ─────────────────────────
+// ───────────────────────── building blocks (Samsung-style) ─────────────────────────
 
 @Composable
 fun SettingsSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
@@ -127,10 +192,10 @@ fun SettingsSheet(title: String, onDismiss: () -> Unit, content: @Composable () 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, "סגירה") }
-                    Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "חזרה") }
+                    Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp)) {
                     content()
                     Spacer(Modifier.height(32.dp))
                 }
@@ -139,32 +204,85 @@ fun SettingsSheet(title: String, onDismiss: () -> Unit, content: @Composable () 
     }
 }
 
+/** Grey heading + rounded card, rows separated by thin lines */
 @Composable
-fun SetSection(title: String, content: @Composable () -> Unit) {
-    Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 18.dp, bottom = 8.dp))
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surface).padding(vertical = 4.dp)
-    ) { content() }
+fun SetSection(title: String?, footer: String? = null, content: @Composable () -> Unit) {
+    if (title != null) Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = Muted,
+        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp))
+    else Spacer(Modifier.height(16.dp))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(MaterialTheme.colorScheme.surface).padding(vertical = 4.dp)) {
+        content()
+    }
+    if (footer != null) Text(footer, fontSize = 12.sp, color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
 }
 
 @Composable
-fun SetSwitch(label: String, sub: String? = null, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun RowDivider() = HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.surfaceVariant)
+
+@Composable
+fun SetSwitch(label: String, sub: String? = null, checked: Boolean, divider: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clickable { onChange(!checked) }.heightIn(min = 60.dp).padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label)
-            if (sub != null) Text(sub, fontSize = 12.sp, color = Muted)
+            Text(label, fontSize = 16.sp)
+            if (sub != null) Text(sub, fontSize = 13.sp, color = Muted)
         }
+        Spacer(Modifier.width(8.dp))
         Switch(checked, onChange)
     }
+    if (divider) RowDivider()
+}
+
+/** Title with the current value underneath in the accent colour (tap to change) */
+@Composable
+fun SetLink(label: String, value: String? = null, sub: String? = null, divider: Boolean = true, leading: String? = null, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (leading != null) { Text(leading, fontSize = 24.sp); Spacer(Modifier.width(14.dp)) }
+        Column(Modifier.weight(1f)) {
+            Text(label, fontSize = 16.sp)
+            if (value != null) Text(value, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+            if (sub != null) Text(sub, fontSize = 13.sp, color = Muted)
+        }
+    }
+    if (divider) RowDivider()
 }
 
 @Composable
+fun SetPick(label: String, options: List<String>, selected: Int, divider: Boolean = true, onSelect: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    SetLink(label, options.getOrElse(selected) { "" }, divider = divider) { open = true }
+    if (open) RadioDialog(label, options, selected, { open = false }) { onSelect(it); open = false }
+}
+
+@Composable
+fun RadioDialog(title: String, options: List<String>, selected: Int, onDismiss: () -> Unit, onSelect: (Int) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                options.forEachIndexed { i, o ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { onSelect(i) }.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(i == selected, onClick = { onSelect(i) })
+                        Text(o)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
+    )
+}
+
+/** Inline chips — used in the gallery filter */
+@Composable
 fun SetChoice(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp)) {
         Text(label)
         Spacer(Modifier.height(6.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -173,13 +291,11 @@ fun SetChoice(label: String, options: List<String>, selected: Int, onSelect: (In
     }
 }
 
-/** Theme + accent colour — shown at the top of every tab's settings */
 @Composable
-fun DesignCommon() {
-    SetChoice("ערכת נושא", listOf("לפי הטלפון", "בהירה", "כהה"), Prefs.theme) { Prefs.theme = it }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text("צבע מוביל")
-        Spacer(Modifier.height(8.dp))
+private fun AccentRow() {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+        Text("צבע מוביל", fontSize = 16.sp)
+        Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Accents.forEachIndexed { i, c ->
                 Box(
@@ -194,71 +310,193 @@ fun DesignCommon() {
 }
 
 @Composable
-fun QuickTargetChoice() {
-    val ctx = LocalContext.current
-    val avail = QuickTargets.withIndex().filter { it.index == 0 || isInstalled(ctx, it.value.second) }
-    val pos = avail.indexOfFirst { it.index == Prefs.quickTarget }.coerceAtLeast(0)
-    SetChoice("כפתור שיתוף מהיר", avail.map { it.value.first }, pos) { Prefs.quickTarget = avail[it].index }
+private fun DesignSection() = SetSection("עיצוב") {
+    SetPick("ערכת נושא", listOf("לפי הטלפון", "בהירה", "כהה"), Prefs.theme) { Prefs.theme = it }
+    AccentRow()
 }
 
 @Composable
-fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות גלריה", onDismiss) {
-    SetSection("עיצוב") {
-        DesignCommon()
-        SetChoice("עמודות", listOf("3", "4", "5", "6"), Prefs.gCols - 3) { Prefs.gCols = it + 3 }
-        SetChoice("חלוקה לפי", listOf("ימים", "חודשים", "בלי חלוקה"), Prefs.gGroup) { Prefs.gGroup = it }
-        SetChoice("סדר", listOf("החדשות קודם", "הישנות קודם"), if (Prefs.gNewest) 0 else 1) { Prefs.gNewest = it == 0 }
+private fun QuickTargetPick(divider: Boolean = true) {
+    val ctx = LocalContext.current
+    val avail = QuickTargets.withIndex().filter { it.index == 0 || isInstalled(ctx, it.value.second) }
+    val pos = avail.indexOfFirst { it.index == Prefs.quickTarget }.coerceAtLeast(0)
+    SetPick("כפתור שיתוף מהיר", avail.map { it.value.first }, pos, divider) { Prefs.quickTarget = avail[it].index }
+}
+
+@Composable
+private fun SharingSection(withZip: Boolean = false) = SetSection("שיתוף", footer = "מוקטנת: קבצים קלים ומהירים לשליחה, בלי נתוני מיקום. סרטונים נשלחים תמיד כמו שהם.") {
+    SetPick("איכות תמונות בשיתוף", listOf("מקורית", "מוקטנת"), if (Prefs.shareReduced) 1 else 0) { Prefs.shareReduced = it == 1 }
+    if (withZip) SetSwitch("כמה קבצים נשלחים כקובץ ZIP אחד", "תיקיות נשלחות תמיד כ-ZIP", Prefs.fZip) { Prefs.fZip = it }
+    QuickTargetPick(divider = false)
+}
+
+@Composable
+private fun AboutSection(extra: @Composable () -> Unit = {}) {
+    val ctx = LocalContext.current
+    val version = remember { try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { "" } }
+    SetSection("פרטיות") {
+        extra()
+        SetLink("הרשאות", sub = "גישה לתמונות, לקבצים ועוד — בהגדרות הטלפון") {
+            ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+        }
+        SetLink("איפה המידע שלי?", sub = "המיון, האלבומים וההגדרות נשמרים בטלפון בלבד. שום תמונה לא נשלחת החוצה.", divider = false) {}
+    }
+    SetSection(null) { SetLink("אודות 'הגלריה שלי'", "גרסה $version", divider = false) {} }
+}
+
+// ───────────────────────── gallery ─────────────────────────
+
+@Composable
+fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלריה'", onDismiss) {
+    val ctx = LocalContext.current
+    var editorPick by remember { mutableStateOf(false) }
+    var rescan by remember { mutableStateOf(false) }
+    val editors = remember {
+        ctx.packageManager.queryIntentActivities(Intent(Intent.ACTION_EDIT).setType("image/*"), 0)
+            .map { it.activityInfo.packageName }.distinct().filter { it != ctx.packageName }
+    }
+
+    SetSection("תצוגה") {
+        SetPick("חלוקה לפי", listOf("ימים", "חודשים", "בלי חלוקה"), Prefs.gGroup) { Prefs.gGroup = it }
+        SetPick("מספר עמודות", listOf("3", "4", "5", "6"), Prefs.gCols - 3) { Prefs.gCols = it + 3 }
+        SetPick("סדר", listOf("החדשות קודם", "הישנות קודם"), if (Prefs.gNewest) 0 else 1) { Prefs.gNewest = it == 0 }
         SetSwitch("פינות מעוגלות לתמונות", checked = Prefs.gRound) { Prefs.gRound = it }
-        SetSwitch("אורך סרטון על התמונה הממוזערת", checked = Prefs.gShowDur) { Prefs.gShowDur = it }
+        SetSwitch("אורך סרטון על התמונה הממוזערת", checked = Prefs.gShowDur, divider = false) { Prefs.gShowDur = it }
+    }
+    SetSection("צפייה") {
+        SetSwitch("הפעלת סרטונים בנגן הווידאו של הטלפון", "כבוי: הסרטון מתנגן כאן, בתוך הגלריה", Prefs.gExternalPlayer, divider = false) { Prefs.gExternalPlayer = it }
+    }
+    SetSection("עריכה") {
+        SetLink("עורך תמונות", if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) "לשאול בכל פעם" else appLabel(ctx, Prefs.gEditorPkg), divider = false) { editorPick = true }
+    }
+    SetSection("מיון בטלפון", footer = "המיון לאנשים ולמסמכים נעשה בטלפון בלבד ורץ ברקע.") {
+        SetSwitch("מיון אוטומטי של אנשים ומסמכים", checked = Prefs.autoSort) {
+            Prefs.autoSort = it
+            if (it) AnalyzeWorker.start(ctx) else WorkManager.getInstance(ctx).cancelUniqueWork("analyze")
+        }
+        SetPick("רגישות לזיהוי מסמכים וטפסים", listOf("נמוכה – רק דפים מלאים בטקסט", "רגילה", "גבוהה – גם פתקים וקבלות"), Prefs.docSense) { Prefs.docSense = it }
+        SetLink("מיון מחדש של כל התמונות", sub = "מתחיל את הסריקה מההתחלה", divider = false) { rescan = true }
     }
     SetSection("בחירה") {
         SetSwitch("לחיצה על תאריך בוחרת את כל התמונות שלו", "בזמן בחירה", Prefs.gHeaderSelect) { Prefs.gHeaderSelect = it }
         SetSwitch("הצגת הגודל הכולל של הנבחרים", checked = Prefs.gShowSize) { Prefs.gShowSize = it }
-        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic) { Prefs.haptic = it }
+        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
     }
-    SetSection("שיתוף") {
-        SetChoice("איכות תמונות בשיתוף", listOf("מקורית", "מוקטנת"), if (Prefs.shareReduced) 1 else 0) { Prefs.shareReduced = it == 1 }
-        Text("מוקטנת: קבצים קלים ומהירים לשליחה, בלי נתוני מיקום. סרטונים נשלחים תמיד כמו שהם.",
-            fontSize = 12.sp, color = Muted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        QuickTargetChoice()
-    }
-}
+    SharingSection()
+    DesignSection()
+    AboutSection()
 
-@Composable
-fun AlbumsSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות אלבומים", onDismiss) {
-    SetSection("עיצוב") {
-        DesignCommon()
-        SetChoice("עמודות", listOf("2", "3", "4"), Prefs.aCols - 2) { Prefs.aCols = it + 2 }
-        SetChoice("מיון אלבומים", listOf("החדשים קודם", "לפי שם", "הגדולים קודם"), Prefs.aSort) { Prefs.aSort = it }
-        SetSwitch("הצגת תיקיות המכשיר", checked = Prefs.aShowFolders) { Prefs.aShowFolders = it }
-        SetChoice("הסתרת תיקיות קטנות", listOf("להציג הכל", "פחות מ-3", "פחות מ-10"), when (Prefs.aMinFolder) { 3 -> 1; 10 -> 2; else -> 0 }) {
-            Prefs.aMinFolder = when (it) { 1 -> 3; 2 -> 10; else -> 0 }
+    if (editorPick) {
+        val opts = listOf("לשאול בכל פעם") + editors.map { appLabel(ctx, it) }
+        val cur = editors.indexOf(Prefs.gEditorPkg).let { if (it < 0) 0 else it + 1 }
+        RadioDialog("עורך תמונות", opts, cur, { editorPick = false }) { i ->
+            Prefs.gEditorPkg = if (i == 0) "" else editors[i - 1]; editorPick = false
         }
     }
-    SetSection("בחירה") {
-        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic) { Prefs.haptic = it }
-    }
-    SetSection("שיתוף") {
-        SetChoice("איכות תמונות בשיתוף", listOf("מקורית", "מוקטנת"), if (Prefs.shareReduced) 1 else 0) { Prefs.shareReduced = it == 1 }
-        QuickTargetChoice()
+    if (rescan) ConfirmDialog("למיין מחדש?", "כל התמונות ייסרקו שוב בטלפון. זה לוקח זמן ורץ ברקע.", "מיון מחדש", onDismiss = { rescan = false }) {
+        rescan = false
+        AppScope.launch {
+            withContext(Dispatchers.IO) { Db.get(ctx).clearAnalysis() }
+            Repo.reloadAnalysis(ctx)
+            Prefs.autoSort = true
+            WorkManager.getInstance(ctx).cancelUniqueWork("analyze")
+            AnalyzeWorker.start(ctx)
+        }
     }
 }
 
+// ───────────────────────── albums ─────────────────────────
+
 @Composable
-fun FilesSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות קבצים", onDismiss) {
-    SetSection("עיצוב") {
-        DesignCommon()
-        SetChoice("מיון", listOf("שם", "תאריך", "גודל", "סוג"), Prefs.fSort) { Prefs.fSort = it }
-        SetChoice("כיוון", listOf("עולה", "יורד"), if (Prefs.fDesc) 1 else 0) { Prefs.fDesc = it == 1 }
-        SetSwitch("תיקיות לפני קבצים", checked = Prefs.fFoldersFirst) { Prefs.fFoldersFirst = it }
-        SetSwitch("הצגת קבצים ותיקיות מוסתרים", "שמות שמתחילים בנקודה", Prefs.fHidden) { Prefs.fHidden = it }
+fun AlbumsSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'אלבומים'", onDismiss) {
+    var choosing by remember { mutableStateOf(false) }
+    SetSection("תצוגה") {
+        SetPick("מספר עמודות", listOf("2", "3", "4"), Prefs.aCols - 2) { Prefs.aCols = it + 2 }
+        SetPick("מיון אלבומים", listOf("החדשים קודם", "לפי שם", "הגדולים קודם"), Prefs.aSort) { Prefs.aSort = it }
+        SetSwitch("הצגת עטיפות אלבומים", "כבוי: רשימה קומפקטית בלי תמונות", Prefs.aCovers, divider = false) { Prefs.aCovers = it }
+    }
+    SetSection("אלבומים", footer = "אלבומים חיוניים: הלשונית מציגה רק את מה שבחרת, במקום את כולם.") {
+        SetSwitch("אלבומים חיוניים", if (Prefs.aEssentialOn) "${Prefs.essentials.size} נבחרו" else null, Prefs.aEssentialOn) {
+            Prefs.aEssentialOn = it; if (it && Prefs.essentials.isEmpty()) choosing = true
+        }
+        if (Prefs.aEssentialOn) SetLink("בחירת האלבומים החיוניים") { choosing = true }
+        SetSwitch("מיזוג אלבומים", "תיקיות בעלות אותו שם (למשל בזיכרון ובכרטיס SD) יוצגו כאלבום אחד", Prefs.aMerge) { Prefs.aMerge = it }
+        SetSwitch("הצגת תיקיות המכשיר", checked = Prefs.aShowFolders) { Prefs.aShowFolders = it }
+        SetPick("הסתרת תיקיות קטנות", listOf("להציג הכל", "פחות מ-3 פריטים", "פחות מ-10 פריטים"),
+            when (Prefs.aMinFolder) { 3 -> 1; 10 -> 2; else -> 0 }, divider = false) { Prefs.aMinFolder = when (it) { 1 -> 3; 2 -> 10; else -> 0 } }
     }
     SetSection("בחירה") {
-        SetSwitch("אפשר לבחור גם תיקיות", checked = Prefs.fSelectDirs) { Prefs.fSelectDirs = it }
-        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic) { Prefs.haptic = it }
+        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
     }
-    SetSection("שיתוף") {
-        SetSwitch("כמה קבצים נשלחים כקובץ ZIP אחד", "תיקיות נשלחות תמיד כ-ZIP", Prefs.fZip) { Prefs.fZip = it }
-        QuickTargetChoice()
+    SharingSection()
+    DesignSection()
+    AboutSection()
+    if (choosing) EssentialsDialog { choosing = false }
+}
+
+@Composable
+private fun EssentialsDialog(onDismiss: () -> Unit) {
+    val all = remember(Repo.albums, Repo.media) {
+        Repo.albums.map { "a:${it.id}" to "📚 ${it.name}" } + Repo.buckets().map { "b:${it.key}" to "📁 ${it.title}" }
+    }
+    var chosen by remember { mutableStateOf(Prefs.essentials) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("אלבומים חיוניים") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                all.forEach { (k, label) ->
+                    Row(Modifier.fillMaxWidth().clickable { chosen = if (k in chosen) chosen - k else chosen + k },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(k in chosen, { chosen = if (it) chosen + k else chosen - k })
+                        Text(label)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { Prefs.aEssential = chosen.joinToString("\n"); onDismiss() }) { Text("שמירה") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
+    )
+}
+
+// ───────────────────────── files ─────────────────────────
+
+@Composable
+fun FilesSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'הקבצים שלי'", onDismiss) {
+    val ctx = LocalContext.current
+    var homeEdit by remember { mutableStateOf(false) }
+    SetSection("חשבונות בענן", footer = "האפליקציות נפתחות בממשק שלהן. מכאן אפשר גם להוריד מהן קבצים לטלפון או לשלוח אליהן.") {
+        CloudApps.forEachIndexed { i, c ->
+            val inst = isInstalled(ctx, c.pkg)
+            SetLink(c.name, if (inst) "פתיחה באפליקציה" else "לא מותקנת · התקנה", leading = c.emoji, divider = i < CloudApps.lastIndex) { launchApp(ctx, c.pkg) }
+        }
+    }
+    SetSection("ניהול קבצים") {
+        SetPick("מיון", listOf("שם", "תאריך", "גודל", "סוג"), Prefs.fSort) { Prefs.fSort = it }
+        SetPick("כיוון", listOf("עולה", "יורד"), if (Prefs.fDesc) 1 else 0) { Prefs.fDesc = it == 1 }
+        SetSwitch("תיקיות לפני קבצים", checked = Prefs.fFoldersFirst) { Prefs.fFoldersFirst = it }
+        SetSwitch("הצגת קבצי מערכת מוסתרים", "שמות שמתחילים בנקודה", Prefs.fHidden, divider = false) { Prefs.fHidden = it }
+    }
+    SetSection(null) { SetLink("עריכת מסך הבית", sub = "אילו חלקים יופיעו במסך הראשי של הקבצים", divider = false) { homeEdit = true } }
+    SetSection("מתקדם") {
+        SetSwitch("שימוש במציג שבתוך האפליקציה", "תמונות וסרטונים נפתחים בגלריה, לא באפליקציה אחרת", Prefs.fInAppViewer) { Prefs.fInAppViewer = it }
+        SetSwitch("אפשר לבחור גם תיקיות", checked = Prefs.fSelectDirs) { Prefs.fSelectDirs = it }
+        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
+    }
+    SharingSection(withZip = true)
+    DesignSection()
+    AboutSection {
+        SetLink("גישה לכל הקבצים", if (android.os.Environment.isExternalStorageManager()) "מופעלת" else "כבויה") {
+            ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+        }
+    }
+    if (homeEdit) SettingsSheet("עריכת מסך הבית", { homeEdit = false }) {
+        SetSection("מה יופיע במסך הבית") {
+            SetSwitch("קטגוריות", "תמונות, סרטונים, אודיו, מסמכים…", Prefs.fShowCats) { Prefs.fShowCats = it }
+            SetSwitch("קבצים אחרונים", checked = Prefs.fShowRecent) { Prefs.fShowRecent = it }
+            SetSwitch("אחסון", "זיכרון פנימי וכרטיס SD", Prefs.fShowStorage) { Prefs.fShowStorage = it }
+            SetSwitch("ענן", "OneDrive ו-Google Drive", Prefs.fShowCloud) { Prefs.fShowCloud = it }
+            SetSwitch("גישה מהירה", "הורדות, מסמכים, וואטסאפ, הקלטות", Prefs.fShowQuick, divider = false) { Prefs.fShowQuick = it }
+        }
     }
 }

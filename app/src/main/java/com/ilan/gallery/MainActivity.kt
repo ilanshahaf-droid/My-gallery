@@ -46,7 +46,7 @@ sealed class Screen {
     data object Home : Screen()
     data class Viewer(val ids: List<Long>, val start: Int) : Screen()
     data class AlbumView(val albumId: Long) : Screen() { val grid = LazyGridState() }
-    data class Bucket(val name: String) : Screen() { val grid = LazyGridState() }
+    data class Bucket(val key: String, val name: String) : Screen() { val grid = LazyGridState() }
 }
 
 class MainActivity : ComponentActivity() {
@@ -65,11 +65,40 @@ class MainActivity : ComponentActivity() {
     var filesType by mutableIntStateOf(0)          // quick type filter on file lists
     var clip by mutableStateOf(listOf<File>())     // files waiting to be pasted
     var clipMove by mutableStateOf(false)
+    var filesVersion by mutableIntStateOf(0)       // bump to refresh file lists
+    var filesRecent by mutableStateOf(false)       // full "recent files" list
+
+    /** Pick files in OneDrive / Google Drive (system picker) and save copies to Downloads */
+    private val importLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        toast(this, "מוריד ${uris.size} קבצים…")
+        lifecycleScope.launch {
+            val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CloudImport.save(this@MainActivity, uris) }
+            toast(this@MainActivity, if (n == uris.size) "נשמר בתיקיית ההורדות" else "נשמרו $n מתוך ${uris.size}")
+            filesVersion++
+        }
+    }
+    fun importFromCloud(appName: String? = null) {
+        if (appName != null) toast(this, "בחר את $appName בתפריט שייפתח")
+        try { importLauncher.launch(arrayOf("*/*")) } catch (e: Exception) { toast(this, "לא ניתן לפתוח את בוחר הקבצים") }
+    }
+
+    private val voiceLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val t = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!t.isNullOrBlank()) { filesQuery = t; filesRecent = false }
+    }
+    fun startVoice() {
+        val i = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "he-IL")
+            .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "איזה קובץ לחפש?")
+        try { voiceLauncher.launch(i) } catch (e: Exception) { toast(this, "חיפוש קולי לא זמין") }
+    }
 
     /** Jump from a photo to its folder in the files tab */
     fun openInFiles(dir: File?) {
         if (dir == null || !dir.isDirectory) { toast(this, "התיקייה לא נמצאה"); return }
-        filesQuery = ""; filesKind = null; filesType = 0
+        filesQuery = ""; filesKind = null; filesType = 0; filesRecent = false
         filesPath = listOf(dir)
         tab = 2
         stack = listOf(Screen.Home)

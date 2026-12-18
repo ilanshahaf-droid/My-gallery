@@ -75,6 +75,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import android.widget.MediaController
+import android.widget.VideoView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -200,7 +203,8 @@ fun GalleryScreen(act: MainActivity) {
 @Composable
 fun FilterDialog(current: GFilter, onDismiss: () -> Unit, onChange: (GFilter) -> Unit) {
     val years = remember(Repo.media) { Repo.years() }
-    val folders = remember(Repo.media) { Repo.buckets().take(30).map { it.first } }
+    val folderList = remember(Repo.media, Prefs.aMerge) { Repo.buckets().take(30) }
+    val folders = folderList.map { it.key }
     val periods = listOf("הכל", "שבוע", "חודש", "3 חודשים", "שנה") + years.map { it.toString() }
     val periodIdx = if (current.period >= 1000) 5 + years.indexOf(current.period).coerceAtLeast(0) else current.period
     AlertDialog(
@@ -210,7 +214,7 @@ fun FilterDialog(current: GFilter, onDismiss: () -> Unit, onChange: (GFilter) ->
             Column {
                 SetChoice("סוג", listOf("הכל", "תמונות", "סרטונים"), current.type) { onChange(current.copy(type = it)) }
                 SetChoice("תקופה", periods, periodIdx) { i -> onChange(current.copy(period = if (i < 5) i else years[i - 5])) }
-                SetChoice("תיקייה", listOf("הכל") + folders, current.folder?.let { folders.indexOf(it) + 1 } ?: 0) { i ->
+                SetChoice("תיקייה", listOf("הכל") + folderList.map { it.title }, current.folder?.let { folders.indexOf(it) + 1 } ?: 0) { i ->
                     onChange(current.copy(folder = if (i == 0) null else folders[i - 1]))
                 }
                 SetChoice("סדר", listOf("החדשות קודם", "הישנות קודם"), if (Prefs.gNewest) 0 else 1) { Prefs.gNewest = it == 0 }
@@ -224,11 +228,11 @@ fun FilterDialog(current: GFilter, onDismiss: () -> Unit, onChange: (GFilter) ->
 // ───────────────────────── albums ─────────────────────────
 
 private fun albumKey(a: Album) = "a:${a.id}"
-private fun folderKey(name: String) = "b:$name"
+private fun folderKey(key: String) = "b:$key"
 
 private fun itemsOfKey(key: String): List<MediaItem> = when {
     key.startsWith("a:") -> Repo.albums.find { it.id == key.drop(2).toLong() }?.itemIds?.mapNotNull { Repo.byId[it] } ?: emptyList()
-    else -> Repo.media.filter { it.bucket.ifBlank { "אחר" } == key.drop(2) }
+    else -> key.drop(2).let { k -> Repo.media.filter { Repo.bucketKey(it) == k } }
 }
 
 @Composable
@@ -242,15 +246,17 @@ fun AlbumsTab(act: MainActivity) {
     var addAlbum by remember { mutableStateOf<List<Long>?>(null) }
     var renaming by remember { mutableStateOf<Album?>(null) }
     var deleting by remember { mutableStateOf(false) }
-    val buckets = remember(Repo.media, Prefs.aMinFolder, Prefs.aSort) {
-        Repo.buckets().filter { it.second.size >= Prefs.aMinFolder }.let { b -> if (Prefs.aSort == 1) b.sortedBy { it.first.lowercase() } else b }
+    val ess = if (Prefs.aEssentialOn) Prefs.essentials else null
+    val buckets = remember(Repo.media, Prefs.aMinFolder, Prefs.aSort, Prefs.aMerge, ess) {
+        Repo.buckets().filter { it.items.size >= Prefs.aMinFolder && (ess == null || folderKey(it.key) in ess) }
+            .let { b -> if (Prefs.aSort == 1) b.sortedBy { it.title.lowercase() } else b }
     }
-    val albums = remember(Repo.albums, Repo.media, Prefs.aSort) {
+    val albums = remember(Repo.albums, Repo.media, Prefs.aSort, ess) {
         when (Prefs.aSort) {
             1 -> Repo.albums.sortedBy { it.name.lowercase() }
             2 -> Repo.albums.sortedByDescending { a -> a.itemIds.count { Repo.byId.containsKey(it) } }
             else -> Repo.albums
-        }
+        }.filter { ess == null || albumKey(it) in ess }
     }
     BackHandler(sel.isNotEmpty()) { sel = emptySet() }
     fun toggle(k: String) { sel = if (k in sel) sel - k else sel + k }
@@ -267,7 +273,7 @@ fun AlbumsTab(act: MainActivity) {
         } else {
             SelectionBar(sel.size, "${fmtNum(selectedItems.size)} פריטים" + (sizeOf(ctx, selectedItems)?.let { " · $it" } ?: ""),
                 onClear = { sel = emptySet() },
-                onAll = { sel = (albums.map { albumKey(it) } + if (Prefs.aShowFolders) buckets.map { folderKey(it.first) } else emptyList()).toSet() }) {
+                onAll = { sel = (albums.map { albumKey(it) } + if (Prefs.aShowFolders) buckets.map { folderKey(it.key) } else emptyList()).toSet() }) {
                 BarAction("📤", "שיתוף", selectedItems.isNotEmpty()) { shareMedia(ctx, selectedItems) }
                 QuickShareAction { pkg -> shareMedia(ctx, selectedItems, pkg) }
                 BarAction("📚", "איחוד לאלבום", selectedItems.isNotEmpty()) { addAlbum = selectedItems.map { it.id } }
@@ -275,13 +281,17 @@ fun AlbumsTab(act: MainActivity) {
                 BarAction("🗑️", "מחיקה", selAlbums.isNotEmpty()) { deleting = true }
             }
         }
+        val covers = Prefs.aCovers
         LazyVerticalGrid(
-            GridCells.Fixed(Prefs.aCols),
+            GridCells.Fixed(if (covers) Prefs.aCols else 1),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (ess != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                Text("מוצגים רק האלבומים החיוניים · אפשר לשנות בהגדרות", fontSize = 12.sp, color = Muted)
+            }
             item(span = { GridItemSpan(maxLineSpan) }) { Text("האלבומים שלי", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             if (albums.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -295,17 +305,17 @@ fun AlbumsTab(act: MainActivity) {
             items(albums, key = { albumKey(it) }) { a ->
                 val existing = a.itemIds.mapNotNull { Repo.byId[it] }
                 val k = albumKey(a)
-                AlbumCard(existing.firstOrNull(), a.name, existing.size, k in sel, sel.isNotEmpty(),
+                AlbumCard(existing.firstOrNull(), a.name, existing.size, k in sel, sel.isNotEmpty(), covers, "📚",
                     onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.AlbumView(a.id)) }, onLong = { long(k) })
             }
             if (Prefs.aShowFolders) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text("תיקיות במכשיר", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
                 }
-                items(buckets, key = { folderKey(it.first) }) { (name, list) ->
-                    val k = folderKey(name)
-                    AlbumCard(list.firstOrNull(), name, list.size, k in sel, sel.isNotEmpty(),
-                        onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.Bucket(name)) }, onLong = { long(k) })
+                items(buckets, key = { folderKey(it.key) }) { f ->
+                    val k = folderKey(f.key)
+                    AlbumCard(f.items.firstOrNull(), f.title, f.items.size, k in sel, sel.isNotEmpty(), covers, "📁",
+                        onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.Bucket(f.key, f.title)) }, onLong = { long(k) })
                 }
             }
         }
@@ -338,7 +348,21 @@ fun AlbumsTab(act: MainActivity) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, selecting: Boolean, onClick: () -> Unit, onLong: () -> Unit) {
+fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, selecting: Boolean, covers: Boolean, emoji: String, onClick: () -> Unit, onLong: () -> Unit) {
+    if (!covers) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else CardBg)
+                .combinedClickable(onClick = onClick, onLongClick = onLong).padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selecting) SelectDot(selected, 24.dp) else Text(emoji, fontSize = 22.sp)
+            Spacer(Modifier.size(12.dp))
+            Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(fmtNum(count), color = Muted, fontSize = 13.sp)
+        }
+        return
+    }
     Column(Modifier.clip(RoundedCornerShape(14.dp)).combinedClickable(onClick = onClick, onLongClick = onLong)) {
         Box {
             Thumb(cover, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
@@ -417,8 +441,8 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
 @Composable
 fun BucketScreen(act: MainActivity, s: Screen.Bucket) {
     val ctx = LocalContext.current
-    val items = remember(Repo.media, s.name, Prefs.gNewest) {
-        Repo.media.filter { it.bucket.ifBlank { "אחר" } == s.name }.let { if (Prefs.gNewest) it else it.asReversed() }
+    val items = remember(Repo.media, s.key, Prefs.aMerge, Prefs.gNewest) {
+        Repo.media.filter { Repo.bucketKey(it) == s.key }.let { if (Prefs.gNewest) it else it.asReversed() }
     }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var addAlbum by remember { mutableStateOf(false) }
@@ -470,7 +494,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, userScrollEnabled = !zoomed, key = { items[it].id }, beyondViewportPageCount = 1) { p ->
             val m = items[p]
-            if (m.isVideo) VideoPage(m) { chrome = !chrome }
+            if (m.isVideo) VideoPage(m, isCurrent = p == pager.currentPage) { chrome = !chrome }
             else ZoomImage(m, onZoom = { zoomed = it }, onTap = { chrome = !chrome })
         }
         if (chrome) {
@@ -490,6 +514,9 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                         if (!cur.isVideo) DropdownMenuItem({ Text("הגדרה בתור… (רקע / איש קשר)") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_ATTACH_DATA) })
                         DropdownMenuItem({ Text("פתיחה באמצעות…") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_VIEW) })
                         DropdownMenuItem({ Text("הצגה בתיקייה (קבצים)") }, { menu = false; act.openInFiles(File(cur.data).parentFile) })
+                        CloudApps.filter { isInstalled(ctx, it.pkg) }.forEach { c ->
+                            DropdownMenuItem({ Text("שמירה ב-${c.name}") }, { menu = false; shareMedia(ctx, listOf(cur), c.pkg) })
+                        }
                     }
                 }
             }
@@ -554,16 +581,34 @@ fun ZoomImage(m: MediaItem, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
 }
 
 @Composable
-fun VideoPage(m: MediaItem, onTap: () -> Unit) {
+fun VideoPage(m: MediaItem, isCurrent: Boolean, onTap: () -> Unit) {
     val ctx = LocalContext.current
+    var playing by remember { mutableStateOf(false) }
+    LaunchedEffect(isCurrent) { if (!isCurrent) playing = false }
+    if (playing) {
+        AndroidView(
+            factory = { c ->
+                VideoView(c).apply {
+                    val mc = MediaController(c); mc.setAnchorView(this); setMediaController(mc)
+                    setVideoURI(m.uri)
+                    setOnPreparedListener { start(); mc.show(2500) }
+                    setOnCompletionListener { playing = false }
+                }
+            },
+            onRelease = { it.stopPlayback() },
+            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+        )
+        return
+    }
     Box(Modifier.fillMaxSize().pointerInput(m.id) { detectTapGestures(onTap = { onTap() }) }, contentAlignment = Alignment.Center) {
         AsyncImage(model = m.uri, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         Box(
             Modifier.size(76.dp).clip(CircleShape).background(Color(0xAA000000)).clickable {
+                if (!Prefs.gExternalPlayer) { playing = true; return@clickable }
                 try {
                     ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(m.uri, m.mime.ifBlank { "video/*" })
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                } catch (e: Exception) { toast(ctx, "אין נגן וידאו זמין") }
+                } catch (e: Exception) { playing = true }
             },
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Filled.PlayArrow, "הפעלה", tint = Color.White, modifier = Modifier.size(44.dp)) }

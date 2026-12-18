@@ -39,9 +39,16 @@ data class MediaItem(
 
 /** What the on-device analysis found in a photo */
 data class Analysis(val faces: Int, val bigFace: Float, val textLines: Int, val textArea: Float) {
-    val isDocument get() = textLines >= 6 || textArea > 0.15f
+    /** Sensitivity from the settings: 0 low, 1 normal, 2 high */
+    val isDocument get() = when (Prefs.docSense) {
+        0 -> textLines >= 10 || textArea > 0.25f
+        2 -> textLines >= 4 || textArea > 0.10f
+        else -> textLines >= 6 || textArea > 0.15f
+    }
     val hasPeople get() = faces > 0 && bigFace >= 0.06f
 }
+
+data class Folder(val key: String, val title: String, val items: List<MediaItem>)
 
 data class Album(val id: Long, val name: String, val itemIds: List<Long>)
 
@@ -147,7 +154,7 @@ object Repo {
                 (f.type == 0 || (f.type == 1 && !m.isVideo) || (f.type == 2 && m.isVideo)) &&
                     (from == null || m.date >= from) &&
                     (yr == null || m.date in yr) &&
-                    (f.folder == null || m.bucket.ifBlank { "אחר" } == f.folder)
+                    (f.folder == null || bucketKey(m) == f.folder)
             }
         }
         return if (newest) list else list.asReversed()
@@ -163,8 +170,18 @@ object Repo {
         return done to total
     }
 
-    fun buckets(): List<Pair<String, List<MediaItem>>> =
-        media.groupBy { it.bucket.ifBlank { "אחר" } }.toList().sortedByDescending { it.second.size }
+    /** Device folder of a photo; with "merge albums" on, folders with the same name count as one */
+    fun bucketKey(m: MediaItem): String =
+        if (Prefs.aMerge) m.bucket.ifBlank { "אחר" } else (java.io.File(m.data).parent ?: m.bucket.ifBlank { "אחר" })
+
+    fun buckets(): List<Folder> {
+        val primary = android.os.Environment.getExternalStorageDirectory().absolutePath
+        return media.groupBy { bucketKey(it) }.map { (k, list) ->
+            val first = list.first()
+            val onSd = !first.data.startsWith(primary)
+            Folder(k, first.bucket.ifBlank { "אחר" } + if (!Prefs.aMerge && onSd) " · SD" else "", list)
+        }.sortedByDescending { it.items.size }
+    }
 }
 
 /** Local database: analysis results + virtual albums (photos stay where they are) */
@@ -190,6 +207,8 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "gallery.db",
         readableDatabase.rawQuery("SELECT id FROM analysis", null).use { c -> while (c.moveToNext()) out += c.getLong(0) }
         return out
     }
+
+    fun clearAnalysis() { writableDatabase.delete("analysis", null, null) }
 
     fun putAnalysis(id: Long, a: Analysis) {
         val v = ContentValues().apply {

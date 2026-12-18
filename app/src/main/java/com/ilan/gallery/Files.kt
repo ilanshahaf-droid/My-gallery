@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -86,6 +88,7 @@ enum class FileKind(val title: String, val emoji: String, val exts: List<String>
     ARCHIVE("ארכיונים", "🗜️", listOf("zip", "rar", "7z")),
     APK("התקנות", "📦", listOf("apk")),
     TEXT("טקסט", "📄", listOf("txt", "md", "json")),
+    DOCS("מסמכים", "📄", listOf("pdf", "doc", "docx", "odt", "rtf", "xls", "xlsx", "csv", "ods", "ppt", "pptx", "odp", "txt")),
 }
 
 private val imageExts = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp")
@@ -136,13 +139,11 @@ object FileRepo {
             .firstOrNull { it.isRemovable && it.state == Environment.MEDIA_MOUNTED }?.directory
     } catch (_: Exception) { null }
 
-    fun quick(ctx: Context): List<Quick> = listOfNotNull(
+    fun quick(): List<Quick> = listOf(
         Quick("הורדות", "⬇️", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)),
         Quick("מסמכים", "🗂️", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)),
         Quick("מסמכי וואטסאפ", "💬", File(root, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents")),
         Quick("הקלטות", "🎙️", File(root, "Recordings")),
-        Quick("כל האחסון", "📱", root),
-        sdCard(ctx)?.let { Quick("כרטיס SD", "💾", it) },
     ).filter { it.dir.isDirectory }
 
     fun title(ctx: Context, dir: File): String = when {
@@ -177,6 +178,18 @@ object FileRepo {
         val sel = exts.joinToString(" OR ", "(", ")") { "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?" }
         return query(ctx, sel, exts.map { "%.$it" }.toTypedArray(), limit)
     }
+
+    /** Everything changed in the last [days] days (all file types) */
+    fun recent(ctx: Context, days: Int = 30, limit: Int = 200): List<File> {
+        val since = (System.currentTimeMillis() / 1000) - days * 86_400L
+        return query(ctx, "${MediaStore.MediaColumns.DATE_MODIFIED} > ? AND ${MediaStore.MediaColumns.SIZE} > 0", arrayOf(since.toString()), limit)
+    }
+
+    data class Space(val used: Long, val total: Long)
+    fun space(dir: File): Space? = try {
+        val st = android.os.StatFs(dir.absolutePath)
+        Space(st.totalBytes - st.availableBytes, st.totalBytes)
+    } catch (_: Exception) { null }
 
     fun search(ctx: Context, q: String): List<File> =
         query(ctx, "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("%$q%"), 200)
@@ -285,25 +298,29 @@ fun FilesScreen(act: MainActivity) {
         return
     }
 
-    var version by remember { mutableIntStateOf(0) }
+    val version = act.filesVersion
     var results by remember { mutableStateOf<List<File>?>(null) }
     var recent by remember { mutableStateOf<List<File>>(emptyList()) }
     var renaming by remember { mutableStateOf<File?>(null) }
     var deleting by remember { mutableStateOf<List<File>>(emptyList()) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var sortMenu by remember { mutableStateOf(false) }
+    var homeMenu by remember { mutableStateOf(false) }
+    var cloudPick by remember { mutableStateOf(false) }
     val q = act.filesQuery.trim()
     val dir = act.filesPath.lastOrNull()
     val kind = act.filesKind
-    val home = q.isEmpty() && dir == null && kind == null
+    val recentMode = act.filesRecent && q.isEmpty() && dir == null && kind == null
+    val home = q.isEmpty() && dir == null && kind == null && !recentMode
 
-    LaunchedEffect(q, dir, kind) { selected = emptySet() }
-    BackHandler(selected.isNotEmpty() || q.isNotEmpty() || dir != null || kind != null) {
+    LaunchedEffect(q, dir, kind, recentMode) { selected = emptySet() }
+    BackHandler(selected.isNotEmpty() || !home) {
         when {
             selected.isNotEmpty() -> selected = emptySet()
             q.isNotEmpty() -> act.filesQuery = ""
             kind != null -> act.filesKind = null
-            else -> act.filesPath = act.filesPath.dropLast(1)
+            dir != null -> act.filesPath = act.filesPath.dropLast(1)
+            else -> act.filesRecent = false
         }
     }
 
@@ -317,18 +334,20 @@ fun FilesScreen(act: MainActivity) {
             results = withContext(Dispatchers.IO) { FileRepo.byKinds(ctx, listOf(kind)) }
         }
     }
-    LaunchedEffect(version, act.resumeTick) {
-        recent = withContext(Dispatchers.IO) { FileRepo.byKinds(ctx, docKinds, 25) }
+    LaunchedEffect(version, act.resumeTick, Prefs.fHidden) {
+        recent = withContext(Dispatchers.IO) { FileRepo.recent(ctx) }
     }
-    val quick = remember(act.resumeTick) { FileRepo.quick(ctx) }
+    val quick = remember { FileRepo.quick() }
+    val sd = remember(act.resumeTick) { FileRepo.sdCard(ctx) }
     val raw: List<File> = when {
         q.isNotEmpty() || kind != null -> results ?: emptyList()
         dir != null -> remember(dir, version, act.resumeTick, Prefs.fHidden) { FileRepo.list(dir) }
-        else -> recent
+        recentMode -> recent
+        else -> emptyList()
     }
-    val shown = remember(raw, act.filesType, Prefs.fSort, Prefs.fDesc, Prefs.fFoldersFirst, home) {
+    val shown = remember(raw, act.filesType, Prefs.fSort, Prefs.fDesc, Prefs.fFoldersFirst, recentMode) {
         val f = if (act.filesType == 0) raw else raw.filter { typeOf(it) == act.filesType }
-        if (home) f else sortFiles(f)
+        if (recentMode) f else sortFiles(f)
     }
     val selFiles = shown.filter { it.absolutePath in selected }
 
@@ -336,24 +355,26 @@ fun FilesScreen(act: MainActivity) {
         if (f.isDirectory && !Prefs.fSelectDirs) { toast(ctx, "בחירת תיקיות כבויה בהגדרות"); return }
         selected = if (f.absolutePath in selected) selected - f.absolutePath else selected + f.absolutePath
     }
+    val openFile: (File) -> Unit = { f ->
+        // photos & videos open in our own viewer, together with the rest of their folder
+        val m = if (Prefs.fInAppViewer && (typeOf(f) == 3 || typeOf(f) == 4)) Repo.media.firstOrNull { it.data == f.absolutePath } else null
+        if (m != null) {
+            val siblings = Repo.media.filter { File(it.data).parent == f.parent }
+            act.go(Screen.Viewer(siblings.map { it.id }, siblings.indexOf(m).coerceAtLeast(0)))
+        } else FileRepo.open(ctx, f)
+    }
     val onClick: (File) -> Unit = { f ->
         when {
             selected.isNotEmpty() -> toggle(f)
-            f.isDirectory -> { act.filesQuery = ""; act.filesKind = null; act.filesPath = act.filesPath + f }
-            else -> {
-                // photos & videos open in our own viewer, together with the rest of their folder
-                val m = if (typeOf(f) == 3 || typeOf(f) == 4) Repo.media.firstOrNull { it.data == f.absolutePath } else null
-                if (m != null) {
-                    val siblings = Repo.media.filter { File(it.data).parent == f.parent }
-                    act.go(Screen.Viewer(siblings.map { it.id }, siblings.indexOf(m).coerceAtLeast(0)))
-                } else FileRepo.open(ctx, f)
-            }
+            f.isDirectory -> { act.filesQuery = ""; act.filesKind = null; act.filesRecent = false; act.filesPath = act.filesPath + f }
+            else -> openFile(f)
         }
     }
     val onLong: (File) -> Unit = { f ->
         if (selected.isEmpty() && Prefs.haptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         toggle(f)
     }
+    val clipHint = "עבור לתיקיית היעד ולחץ \"הדבקה כאן\""
 
     Column(Modifier.fillMaxSize()) {
         if (selected.isNotEmpty()) {
@@ -367,8 +388,9 @@ fun FilesScreen(act: MainActivity) {
             ) {
                 BarAction("📤", "שיתוף") { FileRepo.share(ctx, selFiles) }
                 QuickShareAction { pkg -> FileRepo.share(ctx, selFiles, pkg) }
-                BarAction("📋", "העתקה") { act.clip = selFiles; act.clipMove = false; selected = emptySet(); toast(ctx, "עבור לתיקיית היעד ולחץ \"הדבקה כאן\"") }
-                BarAction("✂️", "העברה") { act.clip = selFiles; act.clipMove = true; selected = emptySet(); toast(ctx, "עבור לתיקיית היעד ולחץ \"הדבקה כאן\"") }
+                BarAction("☁️", "לענן") { cloudPick = true }
+                BarAction("📋", "העתקה") { act.clip = selFiles; act.clipMove = false; selected = emptySet(); toast(ctx, clipHint) }
+                BarAction("✂️", "העברה") { act.clip = selFiles; act.clipMove = true; selected = emptySet(); toast(ctx, clipHint) }
                 BarAction("✏️", "שם", selFiles.size == 1) { renaming = selFiles.first() }
                 BarAction("🗑️", "מחיקה") { deleting = selFiles }
             }
@@ -382,15 +404,32 @@ fun FilesScreen(act: MainActivity) {
                 dir.absolutePath.removePrefix(FileRepo.root.absolutePath).ifBlank { "/" },
                 onBack = { act.filesPath = act.filesPath.dropLast(1) },
             ) { SettingsButton { settings = true } }
-            else -> TopBar("הקבצים שלי") { SettingsButton { settings = true } }
+            recentMode -> TopBar("קבצים אחרונים", "30 הימים האחרונים", onBack = { act.filesRecent = false }) { SettingsButton { settings = true } }
+            else -> TopBar("הקבצים שלי") {
+                Box {
+                    IconButton(onClick = { homeMenu = true }) { Icon(Icons.Filled.MoreVert, "עוד") }
+                    DropdownMenu(homeMenu, { homeMenu = false }) {
+                        DropdownMenuItem({ Text(if (Prefs.fShowRecent) "הסתרת רשימת הקבצים האחרונים" else "הצגת רשימת הקבצים האחרונים") },
+                            { Prefs.fShowRecent = !Prefs.fShowRecent; homeMenu = false })
+                        DropdownMenuItem({ Text("הורדה מהענן לטלפון") }, { homeMenu = false; act.importFromCloud() })
+                        DropdownMenuItem({ Text("הגדרות") }, { homeMenu = false; settings = true })
+                    }
+                }
+            }
         }
         OutlinedTextField(
             value = act.filesQuery, onValueChange = { act.filesQuery = it },
-            placeholder = { Text("חיפוש קובץ לפי שם") },
+            placeholder = { Text("חיפוש") },
             leadingIcon = { Icon(Icons.Filled.Search, null) },
-            trailingIcon = { if (act.filesQuery.isNotEmpty()) IconButton(onClick = { act.filesQuery = "" }) { Icon(Icons.Filled.Clear, "ניקוי") } },
-            singleLine = true, shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = CardBg, focusedContainerColor = CardBg),
+            trailingIcon = {
+                if (act.filesQuery.isNotEmpty()) IconButton(onClick = { act.filesQuery = "" }) { Icon(Icons.Filled.Clear, "ניקוי") }
+                else IconButton(onClick = { act.startVoice() }) { Text("🎤", fontSize = 18.sp) }
+            },
+            singleLine = true, shape = RoundedCornerShape(28.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedContainerColor = CardBg, focusedContainerColor = CardBg,
+                unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+            ),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         )
         if (!home) {
@@ -399,7 +438,7 @@ fun FilesScreen(act: MainActivity) {
                 LazyRow(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     itemsIndexed(TypeFilters) { i, t -> FilterChip(selected = act.filesType == i, onClick = { act.filesType = i }, label = { Text(t) }) }
                 }
-                Box {
+                if (!recentMode) Box {
                     TextButton(onClick = { sortMenu = true }) { Text("↕ " + listOf("שם", "תאריך", "גודל", "סוג")[Prefs.fSort]) }
                     DropdownMenu(sortMenu, { sortMenu = false }) {
                         listOf("שם", "תאריך", "גודל", "סוג").forEachIndexed { i, t ->
@@ -414,40 +453,46 @@ fun FilesScreen(act: MainActivity) {
 
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
             if (home) {
-                item { Section("גישה מהירה") }
-                item {
-                    Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        quick.chunked(2).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                row.forEach { qf -> Tile(qf.emoji, qf.title, Modifier.weight(1f)) { act.filesPath = listOf(qf.dir) } }
-                                if (row.size == 1) Spacer(Modifier.weight(1f))
+                if (Prefs.fShowCats) item { CategoriesCard(act) }
+                if (Prefs.fShowRecent) item {
+                    RecentStrip(recent, onOpen = openFile, onAll = { act.filesType = 0; act.filesRecent = true })
+                }
+                if (Prefs.fShowStorage || Prefs.fShowCloud) {
+                    item { Section("אחסון") }
+                    item {
+                        HomeCard {
+                            if (Prefs.fShowStorage) {
+                                StorageRow("📱", "אחסון פנימי", FileRepo.space(FileRepo.root)) { act.filesPath = listOf(FileRepo.root) }
+                                if (sd != null) StorageRow("💾", "כרטיס SD", FileRepo.space(sd)) { act.filesPath = listOf(sd) }
+                            }
+                            if (Prefs.fShowCloud) CloudApps.forEach { c -> CloudRow(c, onImport = { act.importFromCloud(c.name) }) }
+                        }
+                    }
+                }
+                if (Prefs.fShowQuick) {
+                    item { Section("גישה מהירה") }
+                    item {
+                        Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            quick.chunked(2).forEach { row ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    row.forEach { qf -> Tile(qf.emoji, qf.title, Modifier.weight(1f)) { act.filesPath = listOf(qf.dir) } }
+                                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
-                item { Section("לפי סוג") }
-                item {
-                    Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FileKind.entries.chunked(4).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                row.forEach { k -> Tile(k.emoji, k.title, Modifier.weight(1f), small = true) { act.filesKind = k } }
-                            }
-                        }
-                    }
-                }
-                item { Section("מסמכים אחרונים") }
-                if (shown.isEmpty()) item { Hint("אין מסמכים אחרונים") }
             } else if ((q.isNotEmpty() || kind != null) && results == null) {
                 item { Hint("מחפש…") }
             } else if (shown.isEmpty()) {
-                item { Hint(if (act.filesType != 0) "אין כאן קבצים מהסוג הזה" else if (q.isNotEmpty()) "לא נמצאו קבצים בשם הזה" else if (dir != null) "התיקייה ריקה" else "אין קבצים מהסוג הזה") }
+                item { Hint(if (act.filesType != 0) "אין כאן קבצים מהסוג הזה" else if (q.isNotEmpty()) "לא נמצאו קבצים בשם הזה" else if (dir != null) "התיקייה ריקה" else "אין קבצים") }
             }
-            items(shown, key = { it.absolutePath }) { f ->
+            if (!home) items(shown, key = { it.absolutePath }) { f ->
                 FileRow(f, showFolder = dir == null, selecting = selected.isNotEmpty(), selected = f.absolutePath in selected,
                     onClick = onClick, onLong = onLong,
                     onRename = { renaming = it }, onDelete = { deleting = listOf(it) },
-                    onCopy = { act.clip = listOf(it); act.clipMove = false; toast(ctx, "עבור לתיקיית היעד ולחץ \"הדבקה כאן\"") },
-                    onMove = { act.clip = listOf(it); act.clipMove = true; toast(ctx, "עבור לתיקיית היעד ולחץ \"הדבקה כאן\"") })
+                    onCopy = { act.clip = listOf(it); act.clipMove = false; toast(ctx, clipHint) },
+                    onMove = { act.clip = listOf(it); act.clipMove = true; toast(ctx, clipHint) })
             }
         }
 
@@ -469,7 +514,7 @@ fun FilesScreen(act: MainActivity) {
                     scope.launch {
                         val n = withContext(Dispatchers.IO) { FileRepo.paste(ctx, items, target, move) }
                         toast(ctx, if (n == items.size) (if (move) "הועבר" else "הועתק") else "הושלמו ${n} מתוך ${items.size}")
-                        version++
+                        act.filesVersion++
                     }
                 }) { Text("הדבקה כאן") }
             }
@@ -477,11 +522,12 @@ fun FilesScreen(act: MainActivity) {
     }
 
     if (settings) FilesSettings { settings = false }
+    if (cloudPick) CloudPickDialog(onDismiss = { cloudPick = false }) { pkg -> cloudPick = false; FileRepo.share(ctx, selFiles, pkg); selected = emptySet() }
     renaming?.let { f ->
         NameDialog("שינוי שם", f.name, onDismiss = { renaming = null }) { n ->
             val target = File(f.parentFile, n)
             if (target.exists()) toast(ctx, "כבר קיים קובץ בשם הזה")
-            else if (f.renameTo(target)) { FileRepo.scan(ctx, f.absolutePath, target.absolutePath); version++; selected = emptySet() }
+            else if (f.renameTo(target)) { FileRepo.scan(ctx, f.absolutePath, target.absolutePath); act.filesVersion++; selected = emptySet() }
             else toast(ctx, "לא ניתן לשנות את השם")
             renaming = null
         }
@@ -500,9 +546,154 @@ fun FilesScreen(act: MainActivity) {
                     list.count { f -> (if (f.isDirectory) f.deleteRecursively() else f.delete()).also { if (it) FileRepo.scan(ctx, f.absolutePath) } }
                 }
                 toast(ctx, if (ok == list.size) "נמחק" else "נמחקו $ok מתוך ${list.size}")
-                version++
+                act.filesVersion++
             }
         }
+    }
+}
+
+@Composable
+fun CloudPickDialog(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val ctx = LocalContext.current
+    val apps = CloudApps.filter { isInstalled(ctx, it.pkg) }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("שמירה בענן") },
+        text = {
+            Column {
+                if (apps.isEmpty()) Text("OneDrive ו-Google Drive לא מותקנות בטלפון.", color = Muted)
+                apps.forEach { c ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(c.pkg) }.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(c.emoji, fontSize = 24.sp); Spacer(Modifier.width(12.dp)); Text(c.name, fontSize = 16.sp)
+                    }
+                }
+                Text("הקבצים נשלחים לאפליקציה, ושם בוחרים לאיזו תיקייה לשמור.", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 8.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
+    )
+}
+
+@Composable
+private fun HomeCard(content: @Composable () -> Unit) {
+    Column(Modifier.padding(horizontal = 12.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(CardBg).padding(vertical = 6.dp)) { content() }
+}
+
+private data class Cat8(val title: String, val emoji: String, val color: androidx.compose.ui.graphics.Color, val go: (MainActivity) -> Unit)
+
+private val homeCats = listOf(
+    Cat8("תמונות", "🖼️", androidx.compose.ui.graphics.Color(0xFFFDE2E7)) { a -> a.cat = Cat.ALL; a.gFilter = GFilter(type = 1); a.tab = 0 },
+    Cat8("סרטונים", "🎬", androidx.compose.ui.graphics.Color(0xFFEDE4FB)) { a -> a.cat = Cat.ALL; a.gFilter = GFilter(type = 2); a.tab = 0 },
+    Cat8("אודיו", "🎵", androidx.compose.ui.graphics.Color(0xFFE4E8FC)) { a -> a.filesKind = FileKind.AUDIO },
+    Cat8("מסמכים", "📄", androidx.compose.ui.graphics.Color(0xFFFFF0DC)) { a -> a.filesKind = FileKind.DOCS },
+    Cat8("הורדות", "⬇️", androidx.compose.ui.graphics.Color(0xFFDDF5EE)) { a ->
+        a.filesPath = listOf(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
+    },
+    Cat8("התקנות", "📦", androidx.compose.ui.graphics.Color(0xFFEFF7DC)) { a -> a.filesKind = FileKind.APK },
+    Cat8("PDF", "📕", androidx.compose.ui.graphics.Color(0xFFFDE4E1)) { a -> a.filesKind = FileKind.PDF },
+    Cat8("ארכיונים", "🗜️", androidx.compose.ui.graphics.Color(0xFFE9EBEF)) { a -> a.filesKind = FileKind.ARCHIVE },
+)
+
+/** Coloured circles like Samsung's "My Files" */
+@Composable
+private fun CategoriesCard(act: MainActivity) {
+    Column(Modifier.padding(top = 8.dp)) {
+        HomeCard {
+            homeCats.chunked(4).forEach { row ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    row.forEach { c ->
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable { c.go(act) }.padding(vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(Modifier.size(52.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c.color), contentAlignment = Alignment.Center) {
+                                Text(c.emoji, fontSize = 22.sp)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(c.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "N new files recently" with thumbnails */
+@Composable
+private fun RecentStrip(recent: List<File>, onOpen: (File) -> Unit, onAll: () -> Unit) {
+    val weekAgo = System.currentTimeMillis() - 7 * 86_400_000L
+    val newCount = recent.count { it.lastModified() > weekAgo }
+    Column(Modifier.padding(top = 12.dp)) {
+        HomeCard {
+            Row(Modifier.fillMaxWidth().clickable(onClick = onAll).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (newCount > 0) "${fmtNum(newCount)} קבצים חדשים נוספו לאחרונה" else "קבצים אחרונים",
+                    fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Text("‹", fontSize = 22.sp, color = Muted)
+            }
+            if (recent.isEmpty()) Hint("אין קבצים מהזמן האחרון")
+            else LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(bottom = 10.dp)) {
+                items(recent.take(15), key = { it.absolutePath }) { f ->
+                    Box(Modifier.size(width = 96.dp, height = 104.dp).clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant).clickable { onOpen(f) }) {
+                        val t = typeOf(f)
+                        if (t == 3 || t == 4) {
+                            coil.compose.AsyncImage(
+                                model = coil.request.ImageRequest.Builder(LocalContext.current).data(f).size(300).build(),
+                                contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                            )
+                        } else Text(emojiFor(f), fontSize = 34.sp, modifier = Modifier.align(Alignment.Center).padding(bottom = 16.dp))
+                        Text(f.name, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = androidx.compose.ui.graphics.Color.White,
+                            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                .background(androidx.compose.ui.graphics.Color(0x77000000)).padding(horizontal = 6.dp, vertical = 3.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageRow(emoji: String, title: String, space: FileRepo.Space?, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(emoji, fontSize = 26.sp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            if (space != null && space.total > 0) {
+                val pct = (space.used * 100 / space.total).toInt()
+                Text("נוצל: $pct%", color = MaterialTheme.colorScheme.primary, fontSize = 14.sp)
+            }
+        }
+        if (space != null && space.total > 0) Column(horizontalAlignment = Alignment.End) {
+            Text("${fmtSize(ctx, space.used)} / ${fmtSize(ctx, space.total)}", fontSize = 12.sp, color = Muted)
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.size(width = 110.dp, height = 8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                Box(Modifier.fillMaxHeight().fillMaxWidth(space.used.toFloat() / space.total).clip(RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.primary))
+            }
+        }
+    }
+}
+
+/** Cloud app row: opens the app itself (its own look); ⬇ copies files from it into the phone */
+@Composable
+private fun CloudRow(c: CloudApp, onImport: () -> Unit) {
+    val ctx = LocalContext.current
+    val inst = remember { isInstalled(ctx, c.pkg) }
+    Row(Modifier.fillMaxWidth().clickable { launchApp(ctx, c.pkg) }.padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(c.emoji, fontSize = 26.sp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(c.name, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            Text(if (inst) "פתיחה באפליקציה" else "לא מותקנת · התקנה", color = if (inst) MaterialTheme.colorScheme.primary else Muted, fontSize = 14.sp)
+        }
+        if (inst) TextButton(onClick = onImport) { Text("⬇ הורדה") }
     }
 }
 
