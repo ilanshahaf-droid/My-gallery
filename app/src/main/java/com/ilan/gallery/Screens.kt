@@ -2,6 +2,7 @@ package com.ilan.gallery
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -360,6 +361,7 @@ private fun ViewerAction(emoji: String, label: String, onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ZoomImage(m: MediaItem, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
