@@ -294,6 +294,11 @@ fun AlbumsTab(act: MainActivity) {
                 BarAction("📤", "שיתוף", selectedItems.isNotEmpty()) { shareMedia(ctx, selectedItems) }
                 QuickShareAction { pkg -> shareMedia(ctx, selectedItems, pkg) }
                 BarAction("📚", "איחוד לאלבום", selectedItems.isNotEmpty()) { addAlbum = selectedItems.map { it.id } }
+                val allPinned = sel.isNotEmpty() && sel.all { it in Prefs.pins }
+                BarAction("📌", if (allPinned) "ביטול הצמדה" else "הצמדה", sel.isNotEmpty()) {
+                    if (allPinned) Prefs.unpin(sel) else Prefs.pin(sel)
+                    toast(ctx, if (allPinned) "ההצמדה בוטלה" else "הוצמד לראש הרשימה · סידור בהגדרות"); sel = emptySet()
+                }
                 BarAction("✏️", "שינוי שם", selAlbums.size == 1 && sel.size == 1) { renaming = selAlbums.first() }
                 BarAction("🙈", "הסתרה", sel.any { it.startsWith("b:") }) {
                     val f = sel.filter { it.startsWith("b:") }
@@ -314,32 +319,58 @@ fun AlbumsTab(act: MainActivity) {
             if (ess != null) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("מוצגים רק האלבומים החיוניים · אפשר לשנות בהגדרות", fontSize = 12.sp, color = Muted)
             }
-            if (sel.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { PeopleRow(act) }
-            if (sel.isEmpty() && events.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EventsRow(act, events) }
-            item(span = { GridItemSpan(maxLineSpan) }) { Text("האלבומים שלי", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-            if (albums.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        "עוד אין אלבומים. בגלריה, לחיצה ארוכה על תמונה בוחרת אותה, ואז \"לאלבום\". התמונות נשארות במקומן, האלבום רק מסדר אותן.",
-                        color = Muted, fontSize = 14.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(CardBg).padding(14.dp),
-                    )
+            val pins = Prefs.pins
+            val pinSection = Prefs.aPinMode == 0
+            fun <T> pinFirst(list: List<T>, key: (T) -> String): List<T> =
+                if (pins.isEmpty()) list
+                else if (pinSection) list.filter { key(it) !in pins }
+                else list.filter { key(it) in pins }.sortedBy { pins.indexOf(key(it)) } + list.filter { key(it) !in pins }
+            fun header(t: String) = item(span = { GridItemSpan(maxLineSpan) }) { Text(t, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp)) }
+            for (section in albumsOrder()) when (section) {
+                "pinned" -> if (pinSection && pins.isNotEmpty()) {
+                    val pinned = pins.mapNotNull { k ->
+                        albums.firstOrNull { albumKey(it) == k }?.let { Triple(k, it.itemIds.mapNotNull { id -> Repo.byId[id] }, it.name) }
+                            ?: buckets.firstOrNull { folderKey(it.key) == k }?.let { Triple(k, it.items, it.title) }
+                    }
+                    if (pinned.isNotEmpty()) {
+                        header("📌 מוצמדים")
+                        items(pinned, key = { "pin-" + it.first }) { (k, its, name) ->
+                            AlbumCard(its.firstOrNull(), name, its.size, k in sel, sel.isNotEmpty(), covers, if (k.startsWith("a:")) "📚" else "📁", pinned = true,
+                                onClick = {
+                                    if (sel.isNotEmpty()) toggle(k)
+                                    else if (k.startsWith("a:")) act.go(Screen.AlbumView(k.drop(2).toLong()))
+                                    else act.go(Screen.Bucket(k.drop(2), name))
+                                }, onLong = { long(k) })
+                        }
+                    }
                 }
-            }
-            items(albums, key = { albumKey(it) }) { a ->
-                val existing = a.itemIds.mapNotNull { Repo.byId[it] }
-                val k = albumKey(a)
-                AlbumCard(existing.firstOrNull(), a.name, existing.size, k in sel, sel.isNotEmpty(), covers, "📚",
-                    onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.AlbumView(a.id)) }, onLong = { long(k) })
-            }
-            if (Prefs.aShowFolders) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text("תיקיות במכשיר", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
+                "people" -> if (sel.isEmpty() && Prefs.aShowPeople) item(span = { GridItemSpan(maxLineSpan) }) { PeopleRow(act) }
+                "events" -> if (sel.isEmpty() && Prefs.aShowEvents && events.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EventsRow(act, events) }
+                "albums" -> if (Prefs.aShowAlbums) {
+                    header("האלבומים שלי")
+                    if (albums.isEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Text(
+                                "עוד אין אלבומים. בגלריה, לחיצה ארוכה על תמונה בוחרת אותה, ואז \"לאלבום\". התמונות נשארות במקומן, האלבום רק מסדר אותן.",
+                                color = Muted, fontSize = 14.sp,
+                                modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(CardBg).padding(14.dp),
+                            )
+                        }
+                    }
+                    items(pinFirst(albums) { albumKey(it) }, key = { albumKey(it) }) { a ->
+                        val existing = a.itemIds.mapNotNull { Repo.byId[it] }
+                        val k = albumKey(a)
+                        AlbumCard(existing.firstOrNull(), a.name, existing.size, k in sel, sel.isNotEmpty(), covers, "📚", pinned = k in pins,
+                            onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.AlbumView(a.id)) }, onLong = { long(k) })
+                    }
                 }
-                items(buckets, key = { folderKey(it.key) }) { f ->
-                    val k = folderKey(f.key)
-                    AlbumCard(f.items.firstOrNull(), f.title, f.items.size, k in sel, sel.isNotEmpty(), covers, "📁",
-                        onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.Bucket(f.key, f.title)) }, onLong = { long(k) })
+                "folders" -> if (Prefs.aShowFolders) {
+                    header("תיקיות במכשיר")
+                    items(pinFirst(buckets) { folderKey(it.key) }, key = { folderKey(it.key) }) { f ->
+                        val k = folderKey(f.key)
+                        AlbumCard(f.items.firstOrNull(), f.title, f.items.size, k in sel, sel.isNotEmpty(), covers, "📁", pinned = k in pins,
+                            onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.Bucket(f.key, f.title)) }, onLong = { long(k) })
+                    }
                 }
             }
         }
@@ -372,7 +403,7 @@ fun AlbumsTab(act: MainActivity) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, selecting: Boolean, covers: Boolean, emoji: String, onClick: () -> Unit, onLong: () -> Unit) {
+fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, selecting: Boolean, covers: Boolean, emoji: String, pinned: Boolean = false, onClick: () -> Unit, onLong: () -> Unit) {
     if (!covers) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -383,6 +414,7 @@ fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, se
             if (selecting) SelectDot(selected, 24.dp) else Text(emoji, fontSize = 22.sp)
             Spacer(Modifier.size(12.dp))
             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (pinned) Text("📌", fontSize = 13.sp, modifier = Modifier.padding(end = 6.dp))
             Text(fmtNum(count), color = Muted, fontSize = 13.sp)
         }
         return
@@ -392,6 +424,8 @@ fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, se
             Thumb(cover, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
                 .then(if (selected) Modifier.padding(6.dp).clip(RoundedCornerShape(12.dp)) else Modifier))
             if (selecting) Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { SelectDot(selected, 24.dp) }
+            if (pinned) Text("📌", fontSize = 14.sp, modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                .clip(CircleShape).background(Color(0xAA000000)).padding(horizontal = 5.dp, vertical = 3.dp))
         }
         Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp, start = 4.dp))
         Text("${fmtNum(count)} פריטים", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(start = 4.dp))

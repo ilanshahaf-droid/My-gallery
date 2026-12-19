@@ -162,6 +162,12 @@ object Prefs {
     var aCols by PInt("a_cols", 2)
     var aSort by PInt("a_sort", 0)             // 0 newest, 1 name, 2 size
     var aShowFolders by PBool("a_folders", true)
+    var aShowPeople by PBool("a_people", true)
+    var aShowEvents by PBool("a_events", true)
+    var aShowAlbums by PBool("a_albums", true)
+    var aOrder by PStr("a_order", "pinned,people,events,albums,folders")  // order of the albums-tab sections
+    var aPins by PStr("a_pins", "")                                        // pinned album/folder keys, in order
+    var aPinMode by PInt("a_pin_mode", 0)                                  // 0 = own section, 1 = top of each list
     var aMinFolder by PInt("a_min_folder", 0)
     var aMerge by PBool("a_merge", true)       // folders with the same name shown as one
     var aCovers by PBool("a_covers", true)
@@ -201,6 +207,9 @@ object Prefs {
 
     val essentials: Set<String> get() = aEssential.split('\n').filter { it.isNotBlank() }.toSet()
     val hiddenFolders: Set<String> get() = aHidden.split('\n').filter { it.isNotBlank() }.toSet()
+    val pins: List<String> get() = aPins.split('\n').filter { it.isNotBlank() }.distinct()
+    fun pin(keys: Collection<String>) { aPins = (pins + keys.filter { it !in pins }).joinToString("\n") }
+    fun unpin(keys: Collection<String>) { aPins = (pins - keys.toSet()).joinToString("\n") }
     fun hideFolders(keys: Collection<String>) { aHidden = (hiddenFolders + keys).joinToString("\n") }
     fun showFolders(keys: Collection<String>) { aHidden = (hiddenFolders - keys.toSet()).joinToString("\n") }
 }
@@ -457,6 +466,13 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
 fun AlbumsSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'אלבומים'", onDismiss) {
     var choosing by remember { mutableStateOf(false) }
     var hiddenPick by remember { mutableStateOf(false) }
+    var orderEdit by remember { mutableStateOf(false) }
+    var pinsEdit by remember { mutableStateOf(false) }
+    SetSection("ארגון הלשונית", footer = "הצמדה: לחיצה ארוכה על אלבום או תיקייה ← 📌 \"הצמדה\".") {
+        SetLink("סדר המרכיבים ומה יופיע", albumsOrder().filter { albumSectionOn(it) }.joinToString(" · ") { AlbumSections[it] ?: it }) { orderEdit = true }
+        SetLink("אלבומים ותיקיות מוצמדים", if (Prefs.pins.isEmpty()) "אין" else "${Prefs.pins.size} מוצמדים · סידור והסרה") { pinsEdit = true }
+        SetPick("מקום המוצמדים", listOf("קבוצה נפרדת \"מוצמדים\"", "בראש כל רשימה"), Prefs.aPinMode, divider = false) { Prefs.aPinMode = it }
+    }
     SetSection("תצוגה") {
         SetPick("מספר עמודות", listOf("2", "3", "4"), Prefs.aCols - 2) { Prefs.aCols = it + 2 }
         SetPick("מיון אלבומים", listOf("החדשים קודם", "לפי שם", "הגדולים קודם"), Prefs.aSort) { Prefs.aSort = it }
@@ -482,6 +498,60 @@ fun AlbumsSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'אלב�
     AboutSection()
     if (choosing) EssentialsDialog { choosing = false }
     if (hiddenPick) HiddenFoldersDialog { hiddenPick = false }
+    if (orderEdit) AlbumsOrderSheet { orderEdit = false }
+    if (pinsEdit) PinsSheet { pinsEdit = false }
+}
+
+// ───────────────────────── albums tab: order + pins ─────────────────────────
+
+val AlbumSections = linkedMapOf("pinned" to "📌 מוצמדים", "people" to "👤 אנשים", "events" to "🧳 טיולים ואירועים", "albums" to "📚 האלבומים שלי", "folders" to "📁 תיקיות במכשיר")
+
+fun albumsOrder(): List<String> {
+    val saved = Prefs.aOrder.split(',').filter { it in AlbumSections.keys }.distinct()
+    return saved + AlbumSections.keys.filter { it !in saved }
+}
+fun albumSectionOn(k: String) = when (k) { "people" -> Prefs.aShowPeople; "events" -> Prefs.aShowEvents; "albums" -> Prefs.aShowAlbums; "folders" -> Prefs.aShowFolders; else -> Prefs.aPinMode == 0 }
+private fun setAlbumSection(k: String, v: Boolean) { when (k) { "people" -> Prefs.aShowPeople = v; "events" -> Prefs.aShowEvents = v; "albums" -> Prefs.aShowAlbums = v; "folders" -> Prefs.aShowFolders = v; else -> Prefs.aPinMode = if (v) 0 else 1 } }
+
+@Composable
+fun AlbumsOrderSheet(onDismiss: () -> Unit) = SettingsSheet("סדר מרכיבי הלשונית", onDismiss) {
+    val order = albumsOrder()
+    SetSection("סדר ומה יופיע", footer = "החצים מזיזים מרכיב למעלה או למטה. המתג מציג או מסתיר אותו. כיבוי \"מוצמדים\" מציג את המוצמדים בראש כל רשימה.") {
+        order.forEachIndexed { i, k ->
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = i > 0, onClick = { Prefs.aOrder = order.toMutableList().apply { add(i - 1, removeAt(i)) }.joinToString(",") }) { Text("▲") }
+                TextButton(enabled = i < order.lastIndex, onClick = { Prefs.aOrder = order.toMutableList().apply { add(i + 1, removeAt(i)) }.joinToString(",") }) { Text("▼") }
+                Text(AlbumSections[k] ?: k, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Switch(albumSectionOn(k), { setAlbumSection(k, it) })
+            }
+            if (i < order.lastIndex) RowDivider()
+        }
+    }
+    SetSection(null) {
+        SetLink("החזרת ברירת המחדל", divider = false) {
+            Prefs.aOrder = ""; Prefs.aShowPeople = true; Prefs.aShowEvents = true; Prefs.aShowAlbums = true; Prefs.aShowFolders = true; Prefs.aPinMode = 0
+        }
+    }
+}
+
+@Composable
+fun PinsSheet(onDismiss: () -> Unit) = SettingsSheet("מוצמדים", onDismiss) {
+    val pins = Prefs.pins
+    val names = remember(Repo.albums, Repo.media) {
+        Repo.albums.associate { "a:${it.id}" to "📚 ${it.name}" } + Repo.buckets().associate { "b:${it.key}" to "📁 ${it.title}" }
+    }
+    SetSection("סדר המוצמדים", footer = "להצמדה: בלשונית אלבומים, לחיצה ארוכה על אלבום או תיקייה ← 📌 \"הצמדה\".") {
+        if (pins.isEmpty()) Text("אין עדיין אלבומים או תיקיות מוצמדים", color = Muted, modifier = Modifier.padding(20.dp))
+        pins.forEachIndexed { i, k ->
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = i > 0, onClick = { Prefs.aPins = pins.toMutableList().apply { add(i - 1, removeAt(i)) }.joinToString("\n") }) { Text("▲") }
+                TextButton(enabled = i < pins.lastIndex, onClick = { Prefs.aPins = pins.toMutableList().apply { add(i + 1, removeAt(i)) }.joinToString("\n") }) { Text("▼") }
+                Text(names[k] ?: "(לא נמצא)", fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                TextButton(onClick = { Prefs.unpin(listOf(k)) }) { Text("הסרה", color = Danger) }
+            }
+            if (i < pins.lastIndex) RowDivider()
+        }
+    }
 }
 
 @Composable
