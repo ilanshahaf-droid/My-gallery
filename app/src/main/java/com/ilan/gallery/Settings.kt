@@ -156,6 +156,7 @@ object Prefs {
     // gallery — on-device sorting
     var autoSort by PBool("auto_sort", true)
     var docSense by PInt("doc_sense", 1)       // 0 low, 1 normal, 2 high
+    var facesOn by PBool("faces_on", true)     // recognise close people (on the phone)
 
     // albums
     var aCols by PInt("a_cols", 2)
@@ -180,6 +181,10 @@ object Prefs {
     var fShowStorage by PBool("f_home_storage", true)
     var fShowQuick by PBool("f_home_quick", true)
     var fShowCloud by PBool("f_home_cloud", true)
+    var fOrder by PStr("f_order", "cats,recent,storage,cloud,quick")   // order of the files home sections
+    var fCatsOff by PStr("f_cats_off", "")                               // hidden category circles
+    var fQuick by PStr("f_quick", "")                                    // custom quick-access folders ("" = default)
+    var aHidden by PStr("a_hidden", "")                                  // device folders hidden from the albums tab
     // Google Drive (direct connection) — this app only
     var driveConnected by PBool("drive_connected", false)
     var driveEmail by PStr("drive_email", "")
@@ -195,6 +200,9 @@ object Prefs {
     var memUid by PStr("mem_uid", "")
 
     val essentials: Set<String> get() = aEssential.split('\n').filter { it.isNotBlank() }.toSet()
+    val hiddenFolders: Set<String> get() = aHidden.split('\n').filter { it.isNotBlank() }.toSet()
+    fun hideFolders(keys: Collection<String>) { aHidden = (hiddenFolders + keys).joinToString("\n") }
+    fun showFolders(keys: Collection<String>) { aHidden = (hiddenFolders - keys.toSet()).joinToString("\n") }
 }
 
 // ───────────────────────── building blocks (Samsung-style) ─────────────────────────
@@ -392,6 +400,22 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
         SetPick("רגישות לזיהוי מסמכים וטפסים", listOf("נמוכה – רק דפים מלאים בטקסט", "רגילה", "גבוהה – גם פתקים וקבלות"), Prefs.docSense) { Prefs.docSense = it }
         SetLink("מיון מחדש של כל התמונות", sub = "מתחיל את הסריקה מההתחלה", divider = false) { rescan = true }
     }
+    SetSection("אנשים קרובים", footer = "הפנים מזוהות בטלפון בלבד. מי שנתת לו שם נחשב 'קרוב'; זרים אפשר להסתיר.") {
+        SetSwitch("זיהוי פנים וקיבוץ לפי אנשים", checked = Prefs.facesOn) {
+            Prefs.facesOn = it; if (it) { WorkManager.getInstance(ctx).cancelUniqueWork("analyze"); AnalyzeWorker.start(ctx) }
+        }
+        SetLink("ניהול אנשים", "${People.named().size} קרובים · ${People.visibleUnnamed().size} ממתינים לשם", divider = false) {
+            onDismiss(); (ctx as? MainActivity)?.go(Screen.People)
+        }
+    }
+    SetSection("מיקום בתמונות", footer = "אנדרואיד נותן את ההרשאה הזו יחד עם הגישה לתמונות, בלי חלון נפרד. בלי מיקום אין שמות מקומות לטיולים.") {
+        val granted = ctx.checkSelfPermission(android.Manifest.permission.ACCESS_MEDIA_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val withGps = Repo.analysis.values.count { it.hasGps }
+        SetLink("גישה למיקום שבתמונות", if (granted) "מאושרת · ${fmtNum(withGps)} תמונות עם מיקום עד עכשיו" else "לא מאושרת — לחיצה לפתיחת ההרשאות",
+            sub = if (granted && withGps == 0) "אם גם אחרי הסריקה יש 0, כנראה שהמצלמה לא שומרת מיקום (בהגדרות המצלמה: 'תגי מיקום')" else null, divider = false) {
+            if (!granted) ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
+        }
+    }
     SetSection("חיבורים") {
         SetLink("💝 הזכרונות שלנו", if (Prefs.memRefresh.isNotBlank()) Prefs.memEmail.ifBlank { "מחובר" } else "לא מחובר",
             sub = if (Prefs.memRefresh.isNotBlank()) "לחיצה כדי להתנתק" else "מתחברים בפעם הראשונה ששולחים תמונות", divider = false) {
@@ -431,6 +455,7 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
 @Composable
 fun AlbumsSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'אלבומים'", onDismiss) {
     var choosing by remember { mutableStateOf(false) }
+    var hiddenPick by remember { mutableStateOf(false) }
     SetSection("תצוגה") {
         SetPick("מספר עמודות", listOf("2", "3", "4"), Prefs.aCols - 2) { Prefs.aCols = it + 2 }
         SetPick("מיון אלבומים", listOf("החדשים קודם", "לפי שם", "הגדולים קודם"), Prefs.aSort) { Prefs.aSort = it }
@@ -443,6 +468,8 @@ fun AlbumsSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'אלב�
         if (Prefs.aEssentialOn) SetLink("בחירת האלבומים החיוניים") { choosing = true }
         SetSwitch("מיזוג אלבומים", "תיקיות בעלות אותו שם (למשל בזיכרון ובכרטיס SD) יוצגו כאלבום אחד", Prefs.aMerge) { Prefs.aMerge = it }
         SetSwitch("הצגת תיקיות המכשיר", checked = Prefs.aShowFolders) { Prefs.aShowFolders = it }
+        SetLink("תיקיות מוסתרות", if (Prefs.hiddenFolders.isEmpty()) "אין" else "${Prefs.hiddenFolders.size} מוסתרות · לחיצה להחזרה",
+            sub = "תיקייה מוסתרת: לחיצה ארוכה עליה בלשונית ← \"הסתרה\"") { hiddenPick = true }
         SetPick("הסתרת תיקיות קטנות", listOf("להציג הכל", "פחות מ-3 פריטים", "פחות מ-10 פריטים"),
             when (Prefs.aMinFolder) { 3 -> 1; 10 -> 2; else -> 0 }, divider = false) { Prefs.aMinFolder = when (it) { 1 -> 3; 2 -> 10; else -> 0 } }
     }
@@ -453,6 +480,7 @@ fun AlbumsSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'אלב�
     DesignSection()
     AboutSection()
     if (choosing) EssentialsDialog { choosing = false }
+    if (hiddenPick) HiddenFoldersDialog { hiddenPick = false }
 }
 
 @Composable
@@ -514,13 +542,79 @@ fun FilesSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'הקבצ
             ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
         }
     }
-    if (homeEdit) SettingsSheet("עריכת מסך הבית", { homeEdit = false }) {
-        SetSection("מה יופיע במסך הבית") {
-            SetSwitch("קטגוריות", "תמונות, סרטונים, אודיו, מסמכים…", Prefs.fShowCats) { Prefs.fShowCats = it }
-            SetSwitch("קבצים אחרונים", checked = Prefs.fShowRecent) { Prefs.fShowRecent = it }
-            SetSwitch("אחסון", "זיכרון פנימי וכרטיס SD", Prefs.fShowStorage) { Prefs.fShowStorage = it }
-            SetSwitch("ענן", "Google Drive ו-OneDrive", Prefs.fShowCloud) { Prefs.fShowCloud = it }
-            SetSwitch("גישה מהירה", "הורדות, מסמכים, וואטסאפ, הקלטות", Prefs.fShowQuick, divider = false) { Prefs.fShowQuick = it }
+    if (homeEdit) HomeEditSheet { homeEdit = false }
+}
+
+
+// ───────────────────────── files home: order + what appears ─────────────────────────
+
+val HomeSections = linkedMapOf("cats" to "קטגוריות", "recent" to "קבצים אחרונים", "storage" to "אחסון", "cloud" to "ענן", "quick" to "גישה מהירה")
+
+fun homeOrder(): List<String> {
+    val saved = Prefs.fOrder.split(',').filter { it in HomeSections.keys }.distinct()
+    return saved + HomeSections.keys.filter { it !in saved }
+}
+
+private fun sectionOn(k: String) = when (k) { "cats" -> Prefs.fShowCats; "recent" -> Prefs.fShowRecent; "storage" -> Prefs.fShowStorage; "cloud" -> Prefs.fShowCloud; else -> Prefs.fShowQuick }
+private fun setSection(k: String, v: Boolean) { when (k) { "cats" -> Prefs.fShowCats = v; "recent" -> Prefs.fShowRecent = v; "storage" -> Prefs.fShowStorage = v; "cloud" -> Prefs.fShowCloud = v; else -> Prefs.fShowQuick = v } }
+
+@Composable
+fun HomeEditSheet(onDismiss: () -> Unit) = SettingsSheet("עריכת מסך הבית", onDismiss) {
+    val order = homeOrder()
+    SetSection("סדר ומה יופיע", footer = "החצים מזיזים חלק למעלה או למטה. המתג מציג או מסתיר אותו.") {
+        order.forEachIndexed { i, k ->
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = i > 0, onClick = { Prefs.fOrder = order.toMutableList().apply { add(i - 1, removeAt(i)) }.joinToString(",") }) { Text("▲") }
+                TextButton(enabled = i < order.lastIndex, onClick = { Prefs.fOrder = order.toMutableList().apply { add(i + 1, removeAt(i)) }.joinToString(",") }) { Text("▼") }
+                Text(HomeSections[k] ?: k, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                Switch(sectionOn(k), { setSection(k, it) })
+            }
+            if (i < order.lastIndex) RowDivider()
         }
     }
+    SetSection("עיגולי הקטגוריות") {
+        val off = Prefs.fCatsOff.split(',').filter { it.isNotBlank() }.toSet()
+        HomeCatNames.forEach { (key, title) ->
+            SetSwitch(title, checked = key !in off, divider = key != HomeCatNames.keys.last()) { on ->
+                Prefs.fCatsOff = (if (on) off - key else off + key).joinToString(",")
+            }
+        }
+    }
+    SetSection("גישה מהירה", footer = "להוספת תיקייה: בכל תיקייה ברשימת הקבצים, ⋮ ← \"הוספה לגישה מהירה\". לחיצה ארוכה על משבצת מסירה אותה.") {
+        val q = FileRepo.quick()
+        if (q.isEmpty()) Text("אין תיקיות בגישה מהירה", color = Muted, modifier = Modifier.padding(20.dp))
+        q.forEachIndexed { i, f ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(f.emoji, fontSize = 22.sp); Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) { Text(f.title); Text(f.dir.absolutePath.removePrefix(FileRepo.root.absolutePath), fontSize = 11.sp, color = Muted) }
+                TextButton(onClick = { FileRepo.removeQuick(f.dir) }) { Text("הסרה", color = Danger) }
+            }
+            if (i < q.lastIndex) RowDivider()
+        }
+        SetLink("החזרת ברירת המחדל", divider = false) { Prefs.fQuick = "" }
+    }
+}
+
+@Composable
+private fun HiddenFoldersDialog(onDismiss: () -> Unit) {
+    val all = remember(Repo.media) { Repo.buckets() }
+    var hidden by remember { mutableStateOf(Prefs.hiddenFolders) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("תיקיות שיופיעו באלבומים") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("מסומן = מופיע. בטל סימון כדי להסתיר תיקייה (למשל אם הפכת אותה לאלבום).", fontSize = 12.sp, color = Muted)
+                all.forEach { f ->
+                    val k = "b:${f.key}"
+                    Row(Modifier.fillMaxWidth().clickable { hidden = if (k in hidden) hidden - k else hidden + k }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(k !in hidden, { on -> hidden = if (on) hidden - k else hidden + k })
+                        Text("${f.title} · ${f.items.size}")
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { Prefs.aHidden = hidden.joinToString("\n"); onDismiss() }) { Text("שמירה") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
+    )
 }

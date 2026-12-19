@@ -139,12 +139,29 @@ object FileRepo {
             .firstOrNull { it.isRemovable && it.state == Environment.MEDIA_MOUNTED }?.directory
     } catch (_: Exception) { null }
 
-    fun quick(): List<Quick> = listOf(
+    private fun defaults(): List<Quick> = listOf(
         Quick("הורדות", "⬇️", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)),
         Quick("מסמכים", "🗂️", Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)),
         Quick("מסמכי וואטסאפ", "💬", File(root, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents")),
         Quick("הקלטות", "🎙️", File(root, "Recordings")),
-    ).filter { it.dir.isDirectory }
+    )
+
+    /** Quick-access folders: the user's own list, or the defaults */
+    fun quick(): List<Quick> {
+        val saved = Prefs.fQuick
+        if (saved.isBlank()) return defaults().filter { it.dir.isDirectory }
+        if (saved == "-") return emptyList()
+        val known = defaults().associateBy { it.dir.absolutePath }
+        return saved.split('\n').filter { it.isNotBlank() }.map { p -> known[p] ?: File(p).let { Quick(it.name, "📁", it) } }.filter { it.dir.isDirectory }
+    }
+    fun addQuick(dir: File) {
+        val cur = quick().map { it.dir.absolutePath }
+        if (dir.absolutePath !in cur) Prefs.fQuick = (cur + dir.absolutePath).joinToString("\n")
+    }
+    fun removeQuick(dir: File) {
+        val rest = quick().map { it.dir.absolutePath }.filter { it != dir.absolutePath }
+        Prefs.fQuick = if (rest.isEmpty()) "-" else rest.joinToString("\n")
+    }
 
     fun title(ctx: Context, dir: File): String = when {
         dir == root -> "כל האחסון"
@@ -337,7 +354,9 @@ fun FilesScreen(act: MainActivity) {
     LaunchedEffect(version, act.resumeTick, Prefs.fHidden) {
         recent = withContext(Dispatchers.IO) { FileRepo.recent(ctx) }
     }
-    val quick = remember { FileRepo.quick() }
+    val quick = remember(Prefs.fQuick) { FileRepo.quick() }
+    var homeEdit by remember { mutableStateOf(false) }
+    var unpin by remember { mutableStateOf<FileRepo.Quick?>(null) }
     LaunchedEffect(Unit) { CloudKind.entries.filter { it.connected && it.email.isBlank() }.forEach { act.refreshAbout(it) } }
     val sd = remember(act.resumeTick) { FileRepo.sdCard(ctx) }
     val raw: List<File> = when {
@@ -412,6 +431,7 @@ fun FilesScreen(act: MainActivity) {
                     DropdownMenu(homeMenu, { homeMenu = false }) {
                         DropdownMenuItem({ Text(if (Prefs.fShowRecent) "הסתרת רשימת הקבצים האחרונים" else "הצגת רשימת הקבצים האחרונים") },
                             { Prefs.fShowRecent = !Prefs.fShowRecent; homeMenu = false })
+                        DropdownMenuItem({ Text("✏️ עריכת מסך הבית") }, { homeMenu = false; homeEdit = true })
                         DropdownMenuItem({ Text("הורדה מהענן לטלפון") }, { homeMenu = false; act.importFromCloud() })
                         DropdownMenuItem({ Text("הגדרות") }, { homeMenu = false; settings = true })
                     }
@@ -454,30 +474,34 @@ fun FilesScreen(act: MainActivity) {
 
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
             if (home) {
-                if (Prefs.fShowCats) item { CategoriesCard(act) }
-                if (Prefs.fShowRecent) item {
-                    RecentStrip(recent, onOpen = openFile, onAll = { act.filesType = 0; act.filesRecent = true })
-                }
-                if (Prefs.fShowStorage || Prefs.fShowCloud) {
-                    item { Section("אחסון") }
-                    item {
-                        HomeCard {
-                            if (Prefs.fShowStorage) {
+                for (sec in homeOrder()) when (sec) {
+                    "cats" -> if (Prefs.fShowCats) item(key = "cats") { CategoriesCard(act) }
+                    "recent" -> if (Prefs.fShowRecent) item(key = "recent") {
+                        RecentStrip(recent, onOpen = openFile, onAll = { act.filesType = 0; act.filesRecent = true })
+                    }
+                    "storage" -> if (Prefs.fShowStorage) {
+                        item(key = "storage_h") { Section("אחסון") }
+                        item(key = "storage") {
+                            HomeCard {
                                 StorageRow("📱", "אחסון פנימי", FileRepo.space(FileRepo.root)) { act.filesPath = listOf(FileRepo.root) }
                                 if (sd != null) StorageRow("💾", "כרטיס SD", FileRepo.space(sd)) { act.filesPath = listOf(sd) }
                             }
-                            if (Prefs.fShowCloud) CloudKind.entries.forEach { k -> CloudRow(act, k) }
                         }
                     }
-                }
-                if (Prefs.fShowQuick) {
-                    item { Section("גישה מהירה") }
-                    item {
-                        Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            quick.chunked(2).forEach { row ->
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    row.forEach { qf -> Tile(qf.emoji, qf.title, Modifier.weight(1f)) { act.filesPath = listOf(qf.dir) } }
-                                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                    "cloud" -> if (Prefs.fShowCloud) {
+                        item(key = "cloud_h") { Section("ענן") }
+                        item(key = "cloud") { HomeCard { CloudKind.entries.forEach { k -> CloudRow(act, k) } } }
+                    }
+                    "quick" -> if (Prefs.fShowQuick) {
+                        item(key = "quick_h") { Section("גישה מהירה") }
+                        item(key = "quick") {
+                            Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (quick.isEmpty()) Hint("אין תיקיות. ⋮ ליד תיקייה ← \"הוספה לגישה מהירה\"")
+                                quick.chunked(2).forEach { row ->
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        row.forEach { qf -> Tile(qf.emoji, qf.title, Modifier.weight(1f), onLong = { unpin = qf }) { act.filesPath = listOf(qf.dir) } }
+                                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
@@ -523,6 +547,12 @@ fun FilesScreen(act: MainActivity) {
     }
 
     if (settings) FilesSettings { settings = false }
+    if (homeEdit) HomeEditSheet { homeEdit = false }
+    unpin?.let { qf ->
+        ConfirmDialog("להסיר מגישה מהירה?", "\"${qf.title}\" תוסר מהמשבצות. התיקייה עצמה לא נמחקת.", "הסרה", onDismiss = { unpin = null }) {
+            FileRepo.removeQuick(qf.dir); unpin = null
+        }
+    }
     if (cloudPick) CloudPickDialog(
         onDismiss = { cloudPick = false },
         onCloud = { k -> cloudPick = false; act.cloudQueue = selFiles; selected = emptySet(); act.openCloud(k) },
@@ -594,6 +624,9 @@ private fun HomeCard(content: @Composable () -> Unit) {
 
 private data class Cat8(val title: String, val emoji: String, val color: androidx.compose.ui.graphics.Color, val go: (MainActivity) -> Unit)
 
+/** key → title of every category circle (keys = titles, stable) */
+val HomeCatNames: Map<String, String> get() = homeCats.associate { it.title to "${it.emoji} ${it.title}" }
+
 private val homeCats = listOf(
     Cat8("תמונות", "🖼️", androidx.compose.ui.graphics.Color(0xFFFDE2E7)) { a -> a.cat = Cat.ALL; a.gFilter = GFilter(type = 1); a.tab = 0 },
     Cat8("סרטונים", "🎬", androidx.compose.ui.graphics.Color(0xFFEDE4FB)) { a -> a.cat = Cat.ALL; a.gFilter = GFilter(type = 2); a.tab = 0 },
@@ -612,7 +645,8 @@ private val homeCats = listOf(
 private fun CategoriesCard(act: MainActivity) {
     Column(Modifier.padding(top = 8.dp)) {
         HomeCard {
-            homeCats.chunked(4).forEach { row ->
+            val off = Prefs.fCatsOff.split(',').toSet()
+            homeCats.filter { it.title !in off }.chunked(4).forEach { row ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     row.forEach { c ->
                         Column(
@@ -745,10 +779,11 @@ private fun Hint(t: String) {
     Text(t, color = Muted, modifier = Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center)
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Tile(emoji: String, title: String, modifier: Modifier, small: Boolean = false, onClick: () -> Unit) {
+private fun Tile(emoji: String, title: String, modifier: Modifier, small: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
     Column(
-        modifier.clip(RoundedCornerShape(14.dp)).background(CardBg).clickable(onClick = onClick)
+        modifier.clip(RoundedCornerShape(14.dp)).background(CardBg).combinedClickable(onClick = onClick, onLongClick = onLong)
             .padding(vertical = if (small) 10.dp else 14.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -799,6 +834,7 @@ private fun FileRow(
                     quickTarget(ctx)?.let { t -> DropdownMenuItem({ Text("שליחה ב${t.first}") }, { menu = false; FileRepo.share(ctx, listOf(f), t.second) }) }
                     DropdownMenuItem({ Text("העתקה") }, { menu = false; onCopy(f) })
                     DropdownMenuItem({ Text("העברה") }, { menu = false; onMove(f) })
+                    if (f.isDirectory) DropdownMenuItem({ Text("📌 הוספה לגישה מהירה") }, { menu = false; FileRepo.addQuick(f); toast(ctx, "נוסף לגישה מהירה") })
                     DropdownMenuItem({ Text("שינוי שם") }, { menu = false; onRename(f) })
                     DropdownMenuItem({ Text("מחיקה", color = Danger) }, { menu = false; onDelete(f) })
                 }

@@ -101,6 +101,14 @@ object SmartSearch {
             }
         }
         raw.toIntOrNull()?.let { y -> if (y in 1990..2100) return { m: MediaItem, _: Analysis? -> year(m.date) == y } to "$y" }
+        // names of close people
+        for (w in candidates(raw)) {
+            val ps = People.byName(w)
+            if (ps.isNotEmpty() && w.length >= 2) {
+                val ids = ps.flatMap { People.mediaOf[it.id] ?: emptySet() }.toSet()
+                return { m: MediaItem, _: Analysis? -> m.id in ids } to ps.joinToString("/") { it.name }
+            }
+        }
         // free text: folder, file name, place name, English text or labels
         val low = raw.lowercase()
         return { m: MediaItem, a: Analysis? ->

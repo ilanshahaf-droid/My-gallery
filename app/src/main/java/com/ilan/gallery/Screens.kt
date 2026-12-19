@@ -128,8 +128,8 @@ fun GalleryScreen(act: MainActivity) {
     val scope = rememberCoroutineScope()
     val media = Repo.media
     val analysis = Repo.analysis
-    val items = remember(media, analysis, act.cat, act.gFilter, Prefs.gNewest) { Repo.filter(act.cat, act.gFilter, Prefs.gNewest) }
-    val counts = remember(media, analysis) { Cat.entries.associateWith { c -> if (c == Cat.ALL) media.size else media.count { Repo.matches(it, c) } } }
+    val items = remember(media, analysis, act.cat, act.gFilter, Prefs.gNewest, People.personsIn) { Repo.filter(act.cat, act.gFilter, Prefs.gNewest) }
+    val counts = remember(media, analysis, People.personsIn) { Cat.entries.associateWith { c -> if (c == Cat.ALL) media.size else media.count { Repo.matches(it, c) } } }
     val (done, total) = remember(media, analysis) { Repo.analysisProgress() }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var addAlbum by remember { mutableStateOf(false) }
@@ -142,7 +142,7 @@ fun GalleryScreen(act: MainActivity) {
 
     // pick up new analysis results while sorting is still running
     LaunchedEffect(done < total) {
-        while (done < total) { delay(4000); Repo.reloadAnalysis(ctx) }
+        while (done < total) { delay(4000); Repo.reloadAnalysis(ctx); People.reload(ctx) }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -184,6 +184,9 @@ fun GalleryScreen(act: MainActivity) {
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(Cat.entries.filter { it == Cat.ALL || (counts[it] ?: 0) > 0 || it == Cat.PEOPLE || it == Cat.DOCS }) { c ->
+                if (c == Cat.PEOPLE) {   // shortcut to naming people
+                    FilterChip(selected = false, onClick = { act.go(Screen.People) }, label = { Text("👤 מי זה?") })
+                }
                 FilterChip(
                     selected = act.cat == c,
                     onClick = { act.cat = c; selected = emptySet(); scope.launch { act.galleryGrid.scrollToItem(0) } },
@@ -258,8 +261,9 @@ fun AlbumsTab(act: MainActivity) {
     var renaming by remember { mutableStateOf<Album?>(null) }
     var deleting by remember { mutableStateOf(false) }
     val ess = if (Prefs.aEssentialOn) Prefs.essentials else null
-    val buckets = remember(Repo.media, Prefs.aMinFolder, Prefs.aSort, Prefs.aMerge, ess) {
-        Repo.buckets().filter { it.items.size >= Prefs.aMinFolder && (ess == null || folderKey(it.key) in ess) }
+    val hidden = Prefs.hiddenFolders
+    val buckets = remember(Repo.media, Prefs.aMinFolder, Prefs.aSort, Prefs.aMerge, ess, hidden) {
+        Repo.buckets().filter { it.items.size >= Prefs.aMinFolder && (ess == null || folderKey(it.key) in ess) && folderKey(it.key) !in hidden }
             .let { b -> if (Prefs.aSort == 1) b.sortedBy { it.title.lowercase() } else b }
     }
     val albums = remember(Repo.albums, Repo.media, Prefs.aSort, ess) {
@@ -291,6 +295,11 @@ fun AlbumsTab(act: MainActivity) {
                 QuickShareAction { pkg -> shareMedia(ctx, selectedItems, pkg) }
                 BarAction("📚", "איחוד לאלבום", selectedItems.isNotEmpty()) { addAlbum = selectedItems.map { it.id } }
                 BarAction("✏️", "שינוי שם", selAlbums.size == 1 && sel.size == 1) { renaming = selAlbums.first() }
+                BarAction("🙈", "הסתרה", sel.any { it.startsWith("b:") }) {
+                    val f = sel.filter { it.startsWith("b:") }
+                    Prefs.hideFolders(f); sel = emptySet()
+                    toast(ctx, "${f.size} תיקיות הוסתרו · אפשר להחזיר בהגדרות")
+                }
                 BarAction("🗑️", "מחיקה", selAlbums.isNotEmpty()) { deleting = true }
             }
         }
@@ -305,6 +314,7 @@ fun AlbumsTab(act: MainActivity) {
             if (ess != null) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("מוצגים רק האלבומים החיוניים · אפשר לשנות בהגדרות", fontSize = 12.sp, color = Muted)
             }
+            if (sel.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { PeopleRow(act) }
             if (sel.isEmpty() && events.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EventsRow(act, events) }
             item(span = { GridItemSpan(maxLineSpan) }) { Text("האלבומים שלי", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             if (albums.isEmpty()) {
@@ -459,12 +469,24 @@ fun BucketScreen(act: MainActivity, s: Screen.Bucket) {
     var addAlbum by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
+    var toAlbum by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     BackHandler(selected.isNotEmpty()) { selected = emptySet() }
+    if (toAlbum) NameDialog("הפיכה לאלבום", s.name, ok = "יצירה", onDismiss = { toAlbum = false }) { n ->
+        toAlbum = false
+        val db = Db.get(ctx); db.addToAlbum(db.createAlbum(n), items.map { it.id })
+        Prefs.hideFolders(listOf("b:${s.key}"))
+        scope.launch { Repo.reloadAlbums(ctx) }
+        toast(ctx, "נוצר האלבום \"$n\" והתיקייה הוסתרה מהלשונית")
+        act.back()
+    }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding()) {
         if (selected.isEmpty()) TopBar(s.name, "${fmtNum(items.size)} פריטים · תיקייה במכשיר", onBack = { act.back() }) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד") }
                 DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("📚 הפיכה לאלבום") }, { menu = false; toAlbum = true })
+                    DropdownMenuItem({ Text("🙈 הסתרה מלשונית האלבומים") }, { menu = false; Prefs.hideFolders(listOf("b:${s.key}")); toast(ctx, "התיקייה הוסתרה · אפשר להחזיר בהגדרות"); act.back() })
                     DropdownMenuItem({ Text("פתיחה בקבצים") }, { menu = false; act.openInFiles(items.firstOrNull()?.let { File(it.data).parentFile }) })
                     DropdownMenuItem({ Text("שיתוף כל התיקייה") }, { menu = false; shareMedia(ctx, items) })
                     DropdownMenuItem({ Text("הגדרות תצוגה") }, { menu = false; settings = true })

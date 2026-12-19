@@ -79,7 +79,7 @@ data class GFilter(val type: Int = 0, val period: Int = 0, val folder: String? =
 }
 
 enum class Cat(val title: String) {
-    ALL("הכל"), CAMERA("מצלמה"), PEOPLE("אנשים"), DOCS("מסמכים וטפסים"),
+    ALL("הכל"), CLOSE("קרובים"), CAMERA("מצלמה"), PEOPLE("אנשים"), DOCS("מסמכים וטפסים"),
     SCREENSHOTS("צילומי מסך"), WHATSAPP("וואטסאפ"), VIDEOS("סרטונים"), DOWNLOADS("הורדות")
 }
 
@@ -146,6 +146,7 @@ object Repo {
 
     fun matches(m: MediaItem, c: Cat): Boolean = when (c) {
         Cat.ALL -> true
+        Cat.CLOSE -> People.personsIn.containsKey(m.id)
         Cat.CAMERA -> m.isCamera
         Cat.PEOPLE -> !m.isVideo && !m.isScreenshot && analysis[m.id]?.let { it.hasPeople && !it.isDocument } == true
         Cat.DOCS -> !m.isVideo && !m.isScreenshot && analysis[m.id]?.isDocument == true
@@ -195,12 +196,13 @@ object Repo {
 }
 
 /** Local database: analysis results + virtual albums (photos stay where they are) */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "gallery.db", null, 2) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "gallery.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE analysis(id INTEGER PRIMARY KEY, faces INTEGER, big_face REAL, text_lines INTEGER, text_area REAL, " +
             "labels TEXT, txt TEXT, hash INTEGER, lat REAL, lng REAL, v INTEGER)")
         db.execSQL("CREATE TABLE albums(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created INTEGER)")
         db.execSQL("CREATE TABLE album_items(album_id INTEGER, media_id INTEGER, added INTEGER, PRIMARY KEY(album_id, media_id))")
+        FacesDb.create(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -208,6 +210,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "gallery.db",
             for (col in listOf("labels TEXT", "txt TEXT", "hash INTEGER", "lat REAL", "lng REAL", "v INTEGER"))
                 db.execSQL("ALTER TABLE analysis ADD COLUMN $col")
         }
+        if (oldVersion < 3) FacesDb.create(db)
     }
 
     fun allAnalysis(): Map<Long, Analysis> {

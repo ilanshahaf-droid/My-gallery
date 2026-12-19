@@ -53,7 +53,10 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         } catch (e: SecurityException) {
             return@withContext Result.success()
         }
-        if (todo.isEmpty()) return@withContext Result.success()
+        if (todo.isEmpty()) {
+            if (Prefs.facesOn) try { FaceIndexer.run(ctx) { isStopped } } catch (_: Exception) {}
+            return@withContext if (isStopped) Result.retry() else Result.success()
+        }
 
         val faces = FaceDetection.getClient(
             FaceDetectorOptions.Builder()
@@ -76,7 +79,9 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         } finally {
             faces.close(); text.close(); labeler.close()
         }
-        Result.success()
+        // second pass: who is in the photos (face recognition, on the phone)
+        if (Prefs.facesOn) try { FaceIndexer.run(ctx) { isStopped } } catch (_: Exception) {}
+        if (isStopped) Result.retry() else Result.success()
     }
 
     private fun analyze(ctx: Context, m: MediaItem, faceDet: FaceDetector, textRec: TextRecognizer, labeler: ImageLabeler): Analysis {
