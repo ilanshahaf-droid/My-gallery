@@ -44,9 +44,35 @@ class GalleryApp : Application(), ImageLoaderFactory {
  */
 class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
 
-    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    override suspend fun doWork(): Result = try { work() } catch (t: Throwable) {
+        Prefs.sortError = (t.javaClass.simpleName + ": " + (t.message ?: "")).take(120)
+        Result.retry()
+    }
+
+    /** Runs as a foreground job (small notification), so Android doesn't stop it after a few minutes */
+    private suspend fun foreground(text: String) {
+        try {
+            val nm = applicationContext.getSystemService(android.app.NotificationManager::class.java)
+            nm.createNotificationChannel(android.app.NotificationChannel("sort", "מיון תמונות", android.app.NotificationManager.IMPORTANCE_MIN))
+            val n = androidx.core.app.NotificationCompat.Builder(applicationContext, "sort")
+                .setSmallIcon(android.R.drawable.ic_menu_gallery).setContentTitle("ממיין תמונות בטלפון").setContentText(text)
+                .setOngoing(true).setSilent(true).build()
+            setForeground(androidx.work.ForegroundInfo(7, n,
+                if (android.os.Build.VERSION.SDK_INT >= 29) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0))
+        } catch (_: Throwable) {}
+    }
+
+    private suspend fun work(): Result = withContext(Dispatchers.IO) {
         val ctx = applicationContext
         val db = Db.get(ctx)
+        // a photo that crashed the app last time is skipped, instead of crashing again and again
+        val guard = ctx.getSharedPreferences("guard", Context.MODE_PRIVATE)
+        val bad = guard.getLong("cur", 0L)
+        if (bad != 0L) {
+            db.putAnalysis(bad, Analysis(0, 0f, 0, 0f, v = ANALYSIS_VERSION))
+            guard.edit().remove("cur").commit()
+            Prefs.sortSkipped = Prefs.sortSkipped + 1
+        }
         val done = db.analyzedIds()
         val todo = try {
             queryMedia(ctx).filter { !it.isVideo && it.id !in done }
@@ -54,7 +80,7 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             return@withContext Result.success()
         }
         if (todo.isEmpty()) {
-            if (Prefs.facesOn) try { FaceIndexer.run(ctx) { isStopped } } catch (_: Exception) {}
+            if (Prefs.facesOn) { foreground("מזהה אנשים"); try { FaceIndexer.run(ctx) { isStopped } } catch (t: Throwable) { Prefs.sortError = "פנים: " + (t.message ?: t.javaClass.simpleName).take(100) } }
             return@withContext if (isStopped) Result.retry() else Result.success()
         }
 
@@ -64,25 +90,33 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 .setMinFaceSize(0.05f)
                 .build()
         )
+        foreground("${todo.size} תמונות נותרו")
         val text = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
         try {
             for ((i, m) in todo.withIndex()) {
                 if (isStopped) return@withContext Result.retry()
                 // every so often, group the faces found so far — people appear while sorting continues
-                if (i > 0 && i % 120 == 0 && Prefs.facesOn) try { FaceIndexer.run(ctx) { isStopped } } catch (_: Exception) {}
+                if (i > 0 && i % 120 == 0) {
+                    foreground("${todo.size - i} תמונות נותרו")
+                    if (Prefs.facesOn) try { FaceIndexer.run(ctx) { isStopped } } catch (t: Throwable) { Prefs.sortError = "פנים: " + (t.message ?: t.javaClass.simpleName).take(100) }
+                }
+                guard.edit().putLong("cur", m.id).commit()
                 val a = try {
                     analyze(ctx, m, faces, text, labeler)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
+                    Prefs.sortSkipped = Prefs.sortSkipped + 1
                     Analysis(0, 0f, 0, 0f, v = ANALYSIS_VERSION) // unreadable file: don't try it again every time
                 }
                 db.putAnalysis(m.id, a)
+                guard.edit().remove("cur").apply()
             }
         } finally {
             faces.close(); text.close(); labeler.close()
         }
         // second pass: who is in the photos (face recognition, on the phone)
-        if (Prefs.facesOn) try { FaceIndexer.run(ctx) { isStopped } } catch (_: Exception) {}
+        if (Prefs.facesOn) try { FaceIndexer.run(ctx) { isStopped } } catch (t: Throwable) { Prefs.sortError = "פנים: " + (t.message ?: t.javaClass.simpleName).take(100) }
+        if (!isStopped) Prefs.sortError = ""
         if (isStopped) Result.retry() else Result.success()
     }
 
@@ -92,9 +126,9 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             val img = InputImage.fromBitmap(bmp, 0)
             val w = bmp.width.toFloat().coerceAtLeast(1f)
             val h = bmp.height.toFloat().coerceAtLeast(1f)
-            val found = Tasks.await(faceDet.process(img))
+            val found = Tasks.await(faceDet.process(img), 25, java.util.concurrent.TimeUnit.SECONDS)
             val big = found.maxOfOrNull { it.boundingBox.width() / w } ?: 0f
-            val t = Tasks.await(textRec.process(img))
+            val t = Tasks.await(textRec.process(img), 25, java.util.concurrent.TimeUnit.SECONDS)
             var lines = 0
             var area = 0f
             for (b in t.textBlocks) {
@@ -102,7 +136,7 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 b.boundingBox?.let { area += it.width() * it.height() / (w * h) }
             }
             val labels = try {
-                Tasks.await(labeler.process(img)).filter { it.confidence >= 0.6f }.joinToString(",") { it.text.lowercase() }
+                Tasks.await(labeler.process(img), 25, java.util.concurrent.TimeUnit.SECONDS).filter { it.confidence >= 0.6f }.joinToString(",") { it.text.lowercase() }
             } catch (_: Exception) { "" }
             val (lat, lng) = gps(ctx, m)
             return Analysis(found.size, big, lines, area.coerceAtMost(1f),
@@ -138,6 +172,14 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             if (!Prefs.autoSort) return
             WorkManager.getInstance(ctx).enqueueUniqueWork(
                 "analyze", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<AnalyzeWorker>().build()
+            )
+        }
+        /** Starts again from where it stopped */
+        fun restart(ctx: Context) {
+            if (!Prefs.autoSort) return
+            Prefs.sortError = ""
+            WorkManager.getInstance(ctx).enqueueUniqueWork(
+                "analyze", ExistingWorkPolicy.REPLACE, OneTimeWorkRequestBuilder<AnalyzeWorker>().build()
             )
         }
     }

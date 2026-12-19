@@ -142,6 +142,7 @@ object Repo {
     suspend fun reloadAlbums(ctx: Context) {
         val al = withContext(Dispatchers.IO) { Db.get(ctx).albums() }
         withContext(Dispatchers.Main) { albums = al }
+        GPhotosWorker.schedule(ctx)
     }
 
     fun matches(m: MediaItem, c: Cat): Boolean = when (c) {

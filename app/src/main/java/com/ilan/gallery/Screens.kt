@@ -335,7 +335,7 @@ fun AlbumsTab(act: MainActivity) {
                     if (pinned.isNotEmpty()) {
                         header("📌 מוצמדים")
                         items(pinned, key = { "pin-" + it.first }) { (k, its, name) ->
-                            AlbumCard(its.firstOrNull(), name, its.size, k in sel, sel.isNotEmpty(), covers, if (k.startsWith("a:")) "📚" else "📁", pinned = true,
+                            AlbumCard(its.firstOrNull(), name, its.size, k in sel, sel.isNotEmpty(), covers, if (k.startsWith("a:")) "📚" else "📁", pinned = true, synced = GPhotos.version >= 0 && GPhotos.isSynced(ctx, k),
                                 onClick = {
                                     if (sel.isNotEmpty()) toggle(k)
                                     else if (k.startsWith("a:")) act.go(Screen.AlbumView(k.drop(2).toLong()))
@@ -360,7 +360,7 @@ fun AlbumsTab(act: MainActivity) {
                     items(pinFirst(albums) { albumKey(it) }, key = { albumKey(it) }) { a ->
                         val existing = a.itemIds.mapNotNull { Repo.byId[it] }
                         val k = albumKey(a)
-                        AlbumCard(existing.firstOrNull(), a.name, existing.size, k in sel, sel.isNotEmpty(), covers, "📚", pinned = k in pins,
+                        AlbumCard(existing.firstOrNull(), a.name, existing.size, k in sel, sel.isNotEmpty(), covers, "📚", pinned = k in pins, synced = GPhotos.version >= 0 && GPhotos.isSynced(ctx, k),
                             onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.AlbumView(a.id)) }, onLong = { long(k) })
                     }
                 }
@@ -368,7 +368,7 @@ fun AlbumsTab(act: MainActivity) {
                     header("תיקיות במכשיר")
                     items(pinFirst(buckets) { folderKey(it.key) }, key = { folderKey(it.key) }) { f ->
                         val k = folderKey(f.key)
-                        AlbumCard(f.items.firstOrNull(), f.title, f.items.size, k in sel, sel.isNotEmpty(), covers, "📁", pinned = k in pins,
+                        AlbumCard(f.items.firstOrNull(), f.title, f.items.size, k in sel, sel.isNotEmpty(), covers, "📁", pinned = k in pins, synced = GPhotos.version >= 0 && GPhotos.isSynced(ctx, k),
                             onClick = { if (sel.isNotEmpty()) toggle(k) else act.go(Screen.Bucket(f.key, f.title)) }, onLong = { long(k) })
                     }
                 }
@@ -403,7 +403,7 @@ fun AlbumsTab(act: MainActivity) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, selecting: Boolean, covers: Boolean, emoji: String, pinned: Boolean = false, onClick: () -> Unit, onLong: () -> Unit) {
+fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, selecting: Boolean, covers: Boolean, emoji: String, pinned: Boolean = false, synced: Boolean = false, onClick: () -> Unit, onLong: () -> Unit) {
     if (!covers) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -414,6 +414,7 @@ fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, se
             if (selecting) SelectDot(selected, 24.dp) else Text(emoji, fontSize = 22.sp)
             Spacer(Modifier.size(12.dp))
             Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            if (synced) Box(Modifier.padding(end = 6.dp)) { GPhotosIcon(16.dp) }
             if (pinned) Text("📌", fontSize = 13.sp, modifier = Modifier.padding(end = 6.dp))
             Text(fmtNum(count), color = Muted, fontSize = 13.sp)
         }
@@ -424,6 +425,7 @@ fun AlbumCard(cover: MediaItem?, name: String, count: Int, selected: Boolean, se
             Thumb(cover, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp))
                 .then(if (selected) Modifier.padding(6.dp).clip(RoundedCornerShape(12.dp)) else Modifier))
             if (selecting) Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { SelectDot(selected, 24.dp) }
+            if (synced) Box(Modifier.align(Alignment.BottomStart).padding(6.dp).clip(CircleShape).background(Color.White).padding(3.dp)) { GPhotosIcon(18.dp) }
             if (pinned) Text("📌", fontSize = 14.sp, modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
                 .clip(CircleShape).background(Color(0xAA000000)).padding(horizontal = 5.dp, vertical = 3.dp))
         }
@@ -459,7 +461,7 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
                         quickTarget(ctx)?.let { t ->
                             DropdownMenuItem({ Text("שליחת כל האלבום ב${t.first}") }, { menu = false; shareMedia(ctx, items, t.second) })
                         }
-                        DropdownMenuItem({ Text("☁️ העלאה לגוגל תמונות") }, { menu = false; act.uploadToGooglePhotos("a:${album.id}", album.name, items) })
+                        DropdownMenuItem({ Text(if (GPhotos.version >= 0 && GPhotos.isSynced(ctx, "a:${album.id}")) "☁️ עדכון בגוגל תמונות (מסונכרן)" else "☁️ העלאה לגוגל תמונות") }, { menu = false; act.uploadToGooglePhotos("a:${album.id}", album.name, items) })
                         DropdownMenuItem({ Text("הגדרות תצוגה") }, { menu = false; settings = true })
                         DropdownMenuItem({ Text("מחיקת האלבום", color = Danger) }, { menu = false; deleting = true })
                     }
@@ -524,7 +526,7 @@ fun BucketScreen(act: MainActivity, s: Screen.Bucket) {
                     DropdownMenuItem({ Text("🙈 הסתרה מלשונית האלבומים") }, { menu = false; Prefs.hideFolders(listOf("b:${s.key}")); toast(ctx, "התיקייה הוסתרה · אפשר להחזיר בהגדרות"); act.back() })
                     DropdownMenuItem({ Text("פתיחה בקבצים") }, { menu = false; act.openInFiles(items.firstOrNull()?.let { File(it.data).parentFile }) })
                     DropdownMenuItem({ Text("שיתוף כל התיקייה") }, { menu = false; shareMedia(ctx, items) })
-                    DropdownMenuItem({ Text("☁️ העלאה לגוגל תמונות") }, { menu = false; act.uploadToGooglePhotos("b:${s.key}", s.name, items) })
+                    DropdownMenuItem({ Text(if (GPhotos.version >= 0 && GPhotos.isSynced(ctx, "b:${s.key}")) "☁️ עדכון בגוגל תמונות (מסונכרן)" else "☁️ העלאה לגוגל תמונות") }, { menu = false; act.uploadToGooglePhotos("b:${s.key}", s.name, items) })
                     DropdownMenuItem({ Text("הגדרות תצוגה") }, { menu = false; settings = true })
                 }
             }

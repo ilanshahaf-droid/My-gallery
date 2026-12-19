@@ -78,6 +78,15 @@ private class PInt(private val key: String, private val def: Int) : ReadWritePro
     }
 }
 
+private class PLong(private val key: String, private val def: Long) : ReadWriteProperty<Any?, Long> {
+    private var st: androidx.compose.runtime.MutableLongState? = null
+    private fun s() = st ?: androidx.compose.runtime.mutableLongStateOf(Prefs.sp.getLong(key, def)).also { st = it }
+    override fun getValue(thisRef: Any?, property: KProperty<*>) = s().longValue
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: Long) {
+        s().longValue = value; Prefs.sp.edit().putLong(key, value).apply()
+    }
+}
+
 private class PBool(private val key: String, private val def: Boolean) : ReadWriteProperty<Any?, Boolean> {
     private var st: MutableState<Boolean>? = null
     private fun s() = st ?: mutableStateOf(Prefs.sp.getBoolean(key, def)).also { st = it }
@@ -163,6 +172,13 @@ object Prefs {
     var aSort by PInt("a_sort", 0)             // 0 newest, 1 name, 2 size
     var aShowFolders by PBool("a_folders", true)
     var aShowPeople by PBool("a_people", true)
+    var gpAuto by PBool("gp_auto", false)        // new albums go to Google Photos automatically
+    var gpSince by PLong("gp_since", 0L)         // albums with a bigger id count as "new"
+    var gpUpdate by PBool("gp_update", true)     // keep synced albums up to date
+    var gpWifi by PBool("gp_wifi", true)
+    var gpStatus by PStr("gp_status", "")
+    var sortSkipped by PInt("sort_skipped", 0)
+    var sortError by PStr("sort_error", "")
     var aShowEvents by PBool("a_events", true)
     var aShowAlbums by PBool("a_albums", true)
     var aOrder by PStr("a_order", "pinned,people,events,albums,folders")  // order of the albums-tab sections
@@ -232,6 +248,22 @@ fun SettingsSheet(title: String, onDismiss: () -> Unit, content: @Composable () 
             }
         }
     }
+}
+
+class SetCat(val icon: String, val title: String, val sub: String, val content: @Composable () -> Unit)
+
+/** Samsung-style: a list of categories, each opens its own page */
+@Composable
+fun CategorizedSettings(title: String, onDismiss: () -> Unit, groups: List<List<SetCat>>) {
+    var open by remember { mutableStateOf<String?>(null) }
+    SettingsSheet(title, onDismiss) {
+        groups.forEach { g ->
+            SetSection(null) {
+                g.forEachIndexed { i, c -> SetLink(c.title, sub = c.sub, leading = c.icon, divider = i < g.lastIndex) { open = c.title } }
+            }
+        }
+    }
+    groups.flatten().firstOrNull { it.title == open }?.let { c -> SettingsSheet(c.title, { open = null }) { c.content() } }
 }
 
 /** Grey heading + rounded card, rows separated by thin lines */
@@ -379,7 +411,7 @@ private fun AboutSection(extra: @Composable () -> Unit = {}) {
 // ───────────────────────── gallery ─────────────────────────
 
 @Composable
-fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלריה'", onDismiss) {
+fun GallerySettings(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     var editorPick by remember { mutableStateOf(false) }
     var rescan by remember { mutableStateOf(false) }
@@ -387,7 +419,64 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
         ctx.packageManager.queryIntentActivities(Intent(Intent.ACTION_EDIT).setType("image/*"), 0)
             .map { it.activityInfo.packageName }.distinct().filter { it != ctx.packageName }
     }
+    val (done, total) = Repo.analysisProgress()
+    CategorizedSettings("הגדרות 'גלריה'", onDismiss, listOf(
+        listOf(
+            SetCat("🖼️", "תצוגה וצפייה", "חלוקה, עמודות, סדר, נגן סרטונים") { GalleryView() },
+            SetCat("✏️", "עריכה", if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) "העורך המובנה" else appLabel(ctx, Prefs.gEditorPkg)) {
+                SetSection("עריכה") {
+                    SetLink("עורך תמונות", if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) "העורך המובנה" else appLabel(ctx, Prefs.gEditorPkg),
+                        sub = "חיתוך, סיבוב, התאמות, פילטרים וציור — בתוך האפליקציה", divider = false) { editorPick = true }
+                }
+                if (editorPick) {
+                    val opts = listOf("העורך המובנה (מומלץ)") + editors.map { appLabel(ctx, it) }
+                    val cur = editors.indexOf(Prefs.gEditorPkg).let { if (it < 0) 0 else it + 1 }
+                    RadioDialog("עורך תמונות", opts, cur, { editorPick = false }) { i ->
+                        Prefs.gEditorPkg = if (i == 0) "" else editors[i - 1]; editorPick = false
+                    }
+                }
+            },
+        ),
+        listOf(
+            SetCat("🧠", "מיון ואנשים", if (done < total) "ממיין · ${fmtNum(done)} מתוך ${fmtNum(total)}" else "${People.named().size} קרובים · מסמכים · מיקום") {
+                SortingSections(onDismiss) { rescan = true }
+                if (rescan) ConfirmDialog("למיין מחדש?", "כל התמונות ייסרקו שוב בטלפון. זה לוקח זמן ורץ ברקע.", "מיון מחדש", onDismiss = { rescan = false }) {
+                    rescan = false
+                    AppScope.launch {
+                        withContext(Dispatchers.IO) { Db.get(ctx).clearAnalysis() }
+                        Repo.reloadAnalysis(ctx)
+                        Prefs.autoSort = true
+                        AnalyzeWorker.restart(ctx)
+                    }
+                }
+            },
+            SetCat("🔗", "חיבורים", "הזכרונות שלנו · גוגל תמונות") {
+                SetSection("חיבורים") {
+                    SetLink("💝 הזכרונות שלנו", if (Prefs.memRefresh.isNotBlank()) Prefs.memEmail.ifBlank { "מחובר" } else "לא מחובר",
+                        sub = if (Prefs.memRefresh.isNotBlank()) "לחיצה כדי להתנתק" else "מתחברים בפעם הראשונה ששולחים תמונות", divider = false) {
+                        if (Prefs.memRefresh.isNotBlank()) { MemoriesApi.signOut(); toast(ctx, "נותק מ'הזכרונות שלנו'") }
+                    }
+                }
+                GPhotosSection()
+            },
+        ),
+        listOf(
+            SetCat("☑️", "בחירה ושיתוף", "בחירה לפי תאריך, איכות שיתוף, שיתוף מהיר") {
+                SetSection("בחירה") {
+                    SetSwitch("לחיצה על תאריך בוחרת את כל התמונות שלו", "בזמן בחירה", Prefs.gHeaderSelect) { Prefs.gHeaderSelect = it }
+                    SetSwitch("הצגת הגודל הכולל של הנבחרים", checked = Prefs.gShowSize) { Prefs.gShowSize = it }
+                    SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
+                }
+                SharingSection()
+            },
+            SetCat("🎨", "עיצוב", "ערכת נושא וצבע") { DesignSection() },
+            SetCat("ℹ️", "פרטיות ואודות", "הרשאות, איפה המידע, גרסה") { AboutSection() },
+        ),
+    ))
+}
 
+@Composable
+private fun GalleryView() {
     SetSection("תצוגה") {
         SetPick("חלוקה לפי", listOf("ימים", "חודשים", "בלי חלוקה"), Prefs.gGroup) { Prefs.gGroup = it }
         SetPick("מספר עמודות", listOf("3", "4", "5", "6"), Prefs.gCols - 3) { Prefs.gCols = it + 3 }
@@ -398,21 +487,31 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
     SetSection("צפייה") {
         SetSwitch("הפעלת סרטונים בנגן הווידאו של הטלפון", "כבוי: הסרטון מתנגן כאן, בתוך הגלריה", Prefs.gExternalPlayer, divider = false) { Prefs.gExternalPlayer = it }
     }
-    SetSection("עריכה") {
-        SetLink("עורך תמונות", if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) "העורך המובנה" else appLabel(ctx, Prefs.gEditorPkg),
-            sub = "חיתוך, סיבוב, התאמות, פילטרים וציור — בתוך האפליקציה", divider = false) { editorPick = true }
-    }
-    SetSection("מיון בטלפון", footer = "המיון לאנשים ולמסמכים נעשה בטלפון בלבד ורץ ברקע.") {
+}
+
+@Composable
+private fun SortingSections(onDismiss: () -> Unit, onRescan: () -> Unit) {
+    val ctx = LocalContext.current
+    val (done, total) = Repo.analysisProgress()
+    SetSection("מיון בטלפון", footer = "המיון לאנשים ולמסמכים נעשה בטלפון בלבד ורץ ברקע, עם התראה קטנה בזמן שהוא פועל.") {
         SetSwitch("מיון אוטומטי של אנשים ומסמכים", checked = Prefs.autoSort) {
             Prefs.autoSort = it
             if (it) AnalyzeWorker.start(ctx) else WorkManager.getInstance(ctx).cancelUniqueWork("analyze")
         }
+        SetLink("מצב המיון", if (done < total) "${fmtNum(done)} מתוך ${fmtNum(total)}" else "הושלם",
+            sub = listOfNotNull(
+                Prefs.sortSkipped.takeIf { it > 0 }?.let { "$it תמונות דולגו כי לא ניתנו לקריאה" },
+                Prefs.sortError.ifBlank { null }?.let { "תקלה אחרונה: $it" },
+                if (done < total) "תקוע? לחיצה מפעילה את המיון מחדש מאותה נקודה" else null,
+            ).joinToString("\n").ifBlank { null }) {
+            AnalyzeWorker.restart(ctx); toast(ctx, "המיון הופעל מחדש")
+        }
         SetPick("רגישות לזיהוי מסמכים וטפסים", listOf("נמוכה – רק דפים מלאים בטקסט", "רגילה", "גבוהה – גם פתקים וקבלות"), Prefs.docSense) { Prefs.docSense = it }
-        SetLink("מיון מחדש של כל התמונות", sub = "מתחיל את הסריקה מההתחלה", divider = false) { rescan = true }
+        SetLink("מיון מחדש של כל התמונות", sub = "מתחיל את הסריקה מההתחלה", divider = false) { onRescan() }
     }
     SetSection("אנשים קרובים", footer = "הפנים מזוהות בטלפון בלבד. מי שנתת לו שם נחשב 'קרוב'; זרים אפשר להסתיר.") {
         SetSwitch("זיהוי פנים וקיבוץ לפי אנשים", checked = Prefs.facesOn) {
-            Prefs.facesOn = it; if (it) { WorkManager.getInstance(ctx).cancelUniqueWork("analyze"); AnalyzeWorker.start(ctx) }
+            Prefs.facesOn = it; if (it) AnalyzeWorker.restart(ctx)
         }
         SetLink("ניהול אנשים", "${People.named().size} קרובים · ${People.visibleUnnamed().size} ממתינים לשם", divider = false) {
             onDismiss(); (ctx as? MainActivity)?.go(Screen.People)
@@ -426,80 +525,82 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
             if (!granted) ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
         }
     }
-    SetSection("חיבורים") {
-        SetLink("💝 הזכרונות שלנו", if (Prefs.memRefresh.isNotBlank()) Prefs.memEmail.ifBlank { "מחובר" } else "לא מחובר",
-            sub = if (Prefs.memRefresh.isNotBlank()) "לחיצה כדי להתנתק" else "מתחברים בפעם הראשונה ששולחים תמונות", divider = false) {
-            if (Prefs.memRefresh.isNotBlank()) { MemoriesApi.signOut(); toast(ctx, "נותק מ'הזכרונות שלנו'") }
-        }
-    }
-    SetSection("בחירה") {
-        SetSwitch("לחיצה על תאריך בוחרת את כל התמונות שלו", "בזמן בחירה", Prefs.gHeaderSelect) { Prefs.gHeaderSelect = it }
-        SetSwitch("הצגת הגודל הכולל של הנבחרים", checked = Prefs.gShowSize) { Prefs.gShowSize = it }
-        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
-    }
-    SharingSection()
-    DesignSection()
-    AboutSection()
+}
 
-    if (editorPick) {
-        val opts = listOf("העורך המובנה (מומלץ)") + editors.map { appLabel(ctx, it) }
-        val cur = editors.indexOf(Prefs.gEditorPkg).let { if (it < 0) 0 else it + 1 }
-        RadioDialog("עורך תמונות", opts, cur, { editorPick = false }) { i ->
-            Prefs.gEditorPkg = if (i == 0) "" else editors[i - 1]; editorPick = false
+@Composable
+fun GPhotosSection() {
+    val ctx = LocalContext.current
+    GPhotos.version
+    val n = remember(GPhotos.version) { GPhotos.syncedCount(ctx) }
+    SetSection("גוגל תמונות", footer = "אלבום מסונכרן מסומן באייקון של גוגל תמונות. גוגל מאפשרת להוסיף תמונות רק לאלבומים שהאפליקציה יצרה, ולא מוחקת שם כלום.") {
+        SetSwitch("סנכרון אוטומטי של אלבומים חדשים", "כל אלבום שתיצור מעכשיו יעלה לגוגל תמונות", Prefs.gpAuto) {
+            Prefs.gpAuto = it
+            if (it) { Prefs.gpSince = Repo.albums.maxOfOrNull { a -> a.id } ?: 0L; GPhotosWorker.schedule(ctx, 0) }
         }
-    }
-    if (rescan) ConfirmDialog("למיין מחדש?", "כל התמונות ייסרקו שוב בטלפון. זה לוקח זמן ורץ ברקע.", "מיון מחדש", onDismiss = { rescan = false }) {
-        rescan = false
-        AppScope.launch {
-            withContext(Dispatchers.IO) { Db.get(ctx).clearAnalysis() }
-            Repo.reloadAnalysis(ctx)
-            Prefs.autoSort = true
-            WorkManager.getInstance(ctx).cancelUniqueWork("analyze")
-            AnalyzeWorker.start(ctx)
+        SetSwitch("עדכון אלבומים שכבר סונכרנו", "תמונות שתוסיף לאלבום יעלו גם לגוגל", Prefs.gpUpdate) { Prefs.gpUpdate = it; if (it) GPhotosWorker.schedule(ctx, 0) }
+        SetSwitch("רק ב-Wi-Fi", checked = Prefs.gpWifi) { Prefs.gpWifi = it }
+        SetLink("סנכרון עכשיו", "$n אלבומים מסונכרנים", sub = Prefs.gpStatus.ifBlank { null }) {
+            GPhotosWorker.schedule(ctx, 0, force = true); toast(ctx, "הסנכרון התחיל ברקע")
         }
+        SetLink("פתיחת גוגל תמונות", leadingIcon = { GPhotosIcon(26.dp) }, divider = false) { launchApp(ctx, GPhotos.APP) }
     }
 }
 
 // ───────────────────────── albums ─────────────────────────
 
 @Composable
-fun AlbumsSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'אלבומים'", onDismiss) {
+fun AlbumsSettings(onDismiss: () -> Unit) {
     var choosing by remember { mutableStateOf(false) }
     var hiddenPick by remember { mutableStateOf(false) }
     var orderEdit by remember { mutableStateOf(false) }
     var pinsEdit by remember { mutableStateOf(false) }
-    SetSection("ארגון הלשונית", footer = "הצמדה: לחיצה ארוכה על אלבום או תיקייה ← 📌 \"הצמדה\".") {
-        SetLink("סדר המרכיבים ומה יופיע", albumsOrder().filter { albumSectionOn(it) }.joinToString(" · ") { AlbumSections[it] ?: it }) { orderEdit = true }
-        SetLink("אלבומים ותיקיות מוצמדים", if (Prefs.pins.isEmpty()) "אין" else "${Prefs.pins.size} מוצמדים · סידור והסרה") { pinsEdit = true }
-        SetPick("מקום המוצמדים", listOf("קבוצה נפרדת \"מוצמדים\"", "בראש כל רשימה"), Prefs.aPinMode, divider = false) { Prefs.aPinMode = it }
-    }
-    SetSection("תצוגה") {
-        SetPick("מספר עמודות", listOf("2", "3", "4"), Prefs.aCols - 2) { Prefs.aCols = it + 2 }
-        SetPick("מיון אלבומים", listOf("החדשים קודם", "לפי שם", "הגדולים קודם"), Prefs.aSort) { Prefs.aSort = it }
-        SetSwitch("הצגת עטיפות אלבומים", "כבוי: רשימה קומפקטית בלי תמונות", Prefs.aCovers, divider = false) { Prefs.aCovers = it }
-    }
-    SetSection("אלבומים", footer = "אלבומים חיוניים: הלשונית מציגה רק את מה שבחרת, במקום את כולם.") {
-        SetSwitch("אלבומים חיוניים", if (Prefs.aEssentialOn) "${Prefs.essentials.size} נבחרו" else null, Prefs.aEssentialOn) {
-            Prefs.aEssentialOn = it; if (it && Prefs.essentials.isEmpty()) choosing = true
-        }
-        if (Prefs.aEssentialOn) SetLink("בחירת האלבומים החיוניים") { choosing = true }
-        SetSwitch("מיזוג אלבומים", "תיקיות בעלות אותו שם (למשל בזיכרון ובכרטיס SD) יוצגו כאלבום אחד", Prefs.aMerge) { Prefs.aMerge = it }
-        SetSwitch("הצגת תיקיות המכשיר", checked = Prefs.aShowFolders) { Prefs.aShowFolders = it }
-        SetLink("תיקיות מוסתרות", if (Prefs.hiddenFolders.isEmpty()) "אין" else "${Prefs.hiddenFolders.size} מוסתרות · לחיצה להחזרה",
-            sub = "תיקייה מוסתרת: לחיצה ארוכה עליה בלשונית ← \"הסתרה\"") { hiddenPick = true }
-        SetPick("הסתרת תיקיות קטנות", listOf("להציג הכל", "פחות מ-3 פריטים", "פחות מ-10 פריטים"),
-            when (Prefs.aMinFolder) { 3 -> 1; 10 -> 2; else -> 0 }, divider = false) { Prefs.aMinFolder = when (it) { 1 -> 3; 2 -> 10; else -> 0 } }
-    }
-    SetSection("בחירה") {
-        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
-    }
-    SharingSection()
-    DesignSection()
-    AboutSection()
-    if (choosing) EssentialsDialog { choosing = false }
-    if (hiddenPick) HiddenFoldersDialog { hiddenPick = false }
-    if (orderEdit) AlbumsOrderSheet { orderEdit = false }
-    if (pinsEdit) PinsSheet { pinsEdit = false }
+    CategorizedSettings("הגדרות 'אלבומים'", onDismiss, listOf(
+        listOf(
+            SetCat("🗂️", "ארגון הלשונית", "סדר המרכיבים · ${Prefs.pins.size} מוצמדים") {
+                SetSection("ארגון הלשונית", footer = "הצמדה: לחיצה ארוכה על אלבום או תיקייה ← 📌 \"הצמדה\".") {
+                    SetLink("סדר המרכיבים ומה יופיע", albumsOrder().filter { albumSectionOn(it) }.joinToString(" · ") { AlbumSections[it] ?: it }) { orderEdit = true }
+                    SetLink("אלבומים ותיקיות מוצמדים", if (Prefs.pins.isEmpty()) "אין" else "${Prefs.pins.size} מוצמדים · סידור והסרה") { pinsEdit = true }
+                    SetPick("מקום המוצמדים", listOf("קבוצה נפרדת \"מוצמדים\"", "בראש כל רשימה"), Prefs.aPinMode, divider = false) { Prefs.aPinMode = it }
+                }
+                if (orderEdit) AlbumsOrderSheet { orderEdit = false }
+                if (pinsEdit) PinsSheet { pinsEdit = false }
+            },
+            SetCat("🖼️", "תצוגה", "עמודות, מיון, עטיפות") {
+                SetSection("תצוגה") {
+                    SetPick("מספר עמודות", listOf("2", "3", "4"), Prefs.aCols - 2) { Prefs.aCols = it + 2 }
+                    SetPick("מיון אלבומים", listOf("החדשים קודם", "לפי שם", "הגדולים קודם"), Prefs.aSort) { Prefs.aSort = it }
+                    SetSwitch("הצגת עטיפות אלבומים", "כבוי: רשימה קומפקטית בלי תמונות", Prefs.aCovers, divider = false) { Prefs.aCovers = it }
+                }
+            },
+            SetCat("📚", "אלבומים ותיקיות", "חיוניים, מיזוג, תיקיות מוסתרות") {
+                SetSection("אלבומים ותיקיות", footer = "אלבומים חיוניים: הלשונית מציגה רק את מה שבחרת, במקום את כולם.") {
+                    SetSwitch("אלבומים חיוניים", if (Prefs.aEssentialOn) "${Prefs.essentials.size} נבחרו" else null, Prefs.aEssentialOn) {
+                        Prefs.aEssentialOn = it; if (it && Prefs.essentials.isEmpty()) choosing = true
+                    }
+                    if (Prefs.aEssentialOn) SetLink("בחירת האלבומים החיוניים") { choosing = true }
+                    SetSwitch("מיזוג אלבומים", "תיקיות בעלות אותו שם (למשל בזיכרון ובכרטיס SD) יוצגו כאלבום אחד", Prefs.aMerge) { Prefs.aMerge = it }
+                    SetSwitch("הצגת תיקיות המכשיר", checked = Prefs.aShowFolders) { Prefs.aShowFolders = it }
+                    SetLink("תיקיות מוסתרות", if (Prefs.hiddenFolders.isEmpty()) "אין" else "${Prefs.hiddenFolders.size} מוסתרות · לחיצה להחזרה",
+                        sub = "תיקייה מוסתרת: לחיצה ארוכה עליה בלשונית ← \"הסתרה\"") { hiddenPick = true }
+                    SetPick("הסתרת תיקיות קטנות", listOf("להציג הכל", "פחות מ-3 פריטים", "פחות מ-10 פריטים"),
+                        when (Prefs.aMinFolder) { 3 -> 1; 10 -> 2; else -> 0 }, divider = false) { Prefs.aMinFolder = when (it) { 1 -> 3; 2 -> 10; else -> 0 } }
+                }
+                if (choosing) EssentialsDialog { choosing = false }
+                if (hiddenPick) HiddenFoldersDialog { hiddenPick = false }
+            },
+        ),
+        listOf(
+            SetCat("☁️", "גוגל תמונות", if (Prefs.gpAuto) "סנכרון אוטומטי פועל" else "סנכרון אלבומים") { GPhotosSection() },
+        ),
+        listOf(
+            SetCat("☑️", "בחירה ושיתוף", "רטט, איכות שיתוף, שיתוף מהיר") {
+                SetSection("בחירה") { SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it } }
+                SharingSection()
+            },
+            SetCat("🎨", "עיצוב", "ערכת נושא וצבע") { DesignSection() },
+            SetCat("ℹ️", "פרטיות ואודות", "הרשאות, איפה המידע, גרסה") { AboutSection() },
+        ),
+    ))
 }
 
 // ───────────────────────── albums tab: order + pins ─────────────────────────
@@ -582,40 +683,53 @@ private fun EssentialsDialog(onDismiss: () -> Unit) {
 // ───────────────────────── files ─────────────────────────
 
 @Composable
-fun FilesSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'הקבצים שלי'", onDismiss) {
+fun FilesSettings(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    var homeEdit by remember { mutableStateOf(false) }
-    SetSection("חשבונות בענן", footer = "Google Drive ו-OneDrive מחוברים ישירות: דפדוף, צפייה, הורדה, העלאה ומחיקה מתוך הגלריה.") {
-        val act = ctx as? MainActivity
-        CloudKind.entries.forEachIndexed { i, k ->
-            SetLink(k.title, if (k.connected) k.email.ifBlank { "מחובר" } else "לא מחובר · התחברות",
-                sub = if (k.connected) listOf("נפתח בתוך הגלריה", k.free.ifBlank { null }?.let { "פנוי $it" }).filterNotNull().joinToString(" · ") else null,
-                leadingIcon = { CloudIcon(k, 30.dp) }) { onDismiss(); act?.openCloud(k) }
-            if (k.connected) SetLink("ניתוק ${k.title} מהגלריה", sub = "לא משפיע על אפליקציות אחרות", divider = i < CloudKind.entries.lastIndex) { act?.disconnectCloud(k) }
-        }
-    }
-    SetSection("ניהול קבצים") {
-        SetPick("מיון", listOf("שם", "תאריך", "גודל", "סוג"), Prefs.fSort) { Prefs.fSort = it }
-        SetPick("כיוון", listOf("עולה", "יורד"), if (Prefs.fDesc) 1 else 0) { Prefs.fDesc = it == 1 }
-        SetSwitch("תיקיות לפני קבצים", checked = Prefs.fFoldersFirst) { Prefs.fFoldersFirst = it }
-        SetSwitch("הצגת קבצי מערכת מוסתרים", "שמות שמתחילים בנקודה", Prefs.fHidden, divider = false) { Prefs.fHidden = it }
-    }
-    SetSection(null) { SetLink("עריכת מסך הבית", sub = "אילו חלקים יופיעו במסך הראשי של הקבצים", divider = false) { homeEdit = true } }
-    SetSection("מתקדם") {
-        SetSwitch("שימוש במציג שבתוך האפליקציה", "תמונות וסרטונים נפתחים בגלריה, לא באפליקציה אחרת", Prefs.fInAppViewer) { Prefs.fInAppViewer = it }
-        SetSwitch("אפשר לבחור גם תיקיות", checked = Prefs.fSelectDirs) { Prefs.fSelectDirs = it }
-        SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
-    }
-    SharingSection(withZip = true)
-    DesignSection()
-    AboutSection {
-        SetLink("גישה לכל הקבצים", if (android.os.Environment.isExternalStorageManager()) "מופעלת" else "כבויה") {
-            ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
-        }
-    }
-    if (homeEdit) HomeEditSheet { homeEdit = false }
+    val act = ctx as? MainActivity
+    CategorizedSettings("הגדרות 'הקבצים שלי'", onDismiss, listOf(
+        listOf(
+            SetCat("☁️", "חשבונות בענן", CloudKind.entries.filter { it.connected }.joinToString(" · ") { it.title }.ifBlank { "לא מחובר" }) {
+                SetSection("חשבונות בענן", footer = "Google Drive ו-OneDrive מחוברים ישירות: דפדוף, צפייה, הורדה, העלאה ומחיקה מתוך הגלריה.") {
+                    CloudKind.entries.forEachIndexed { i, k ->
+                        SetLink(k.title, if (k.connected) k.email.ifBlank { "מחובר" } else "לא מחובר · התחברות",
+                            sub = if (k.connected) listOf("נפתח בתוך הגלריה", k.free.ifBlank { null }?.let { "פנוי $it" }).filterNotNull().joinToString(" · ") else null,
+                            leadingIcon = { CloudIcon(k, 30.dp) }) { onDismiss(); act?.openCloud(k) }
+                        if (k.connected) SetLink("ניתוק ${k.title} מהגלריה", sub = "לא משפיע על אפליקציות אחרות", divider = i < CloudKind.entries.lastIndex) { act?.disconnectCloud(k) }
+                    }
+                }
+            },
+            SetCat("🏠", "מסך הבית", "סדר, מה יופיע, קטגוריות, גישה מהירה") { HomeEditContent() },
+        ),
+        listOf(
+            SetCat("📂", "ניהול קבצים", "מיון, תיקיות, קבצים מוסתרים") {
+                SetSection("ניהול קבצים") {
+                    SetPick("מיון", listOf("שם", "תאריך", "גודל", "סוג"), Prefs.fSort) { Prefs.fSort = it }
+                    SetPick("כיוון", listOf("עולה", "יורד"), if (Prefs.fDesc) 1 else 0) { Prefs.fDesc = it == 1 }
+                    SetSwitch("תיקיות לפני קבצים", checked = Prefs.fFoldersFirst) { Prefs.fFoldersFirst = it }
+                    SetSwitch("הצגת קבצי מערכת מוסתרים", "שמות שמתחילים בנקודה", Prefs.fHidden, divider = false) { Prefs.fHidden = it }
+                }
+            },
+            SetCat("⚙️", "מתקדם", "מציג פנימי, בחירת תיקיות") {
+                SetSection("מתקדם") {
+                    SetSwitch("שימוש במציג שבתוך האפליקציה", "תמונות וסרטונים נפתחים בגלריה, לא באפליקציה אחרת", Prefs.fInAppViewer) { Prefs.fInAppViewer = it }
+                    SetSwitch("אפשר לבחור גם תיקיות", checked = Prefs.fSelectDirs) { Prefs.fSelectDirs = it }
+                    SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
+                }
+            },
+        ),
+        listOf(
+            SetCat("📤", "שיתוף", "איכות, ZIP, שיתוף מהיר") { SharingSection(withZip = true) },
+            SetCat("🎨", "עיצוב", "ערכת נושא וצבע") { DesignSection() },
+            SetCat("ℹ️", "פרטיות ואודות", "הרשאות, גישה לכל הקבצים, גרסה") {
+                AboutSection {
+                    SetLink("גישה לכל הקבצים", if (android.os.Environment.isExternalStorageManager()) "מופעלת" else "כבויה") {
+                        ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
+                    }
+                }
+            },
+        ),
+    ))
 }
-
 
 // ───────────────────────── files home: order + what appears ─────────────────────────
 
@@ -630,7 +744,10 @@ private fun sectionOn(k: String) = when (k) { "cats" -> Prefs.fShowCats; "recent
 private fun setSection(k: String, v: Boolean) { when (k) { "cats" -> Prefs.fShowCats = v; "recent" -> Prefs.fShowRecent = v; "storage" -> Prefs.fShowStorage = v; "cloud" -> Prefs.fShowCloud = v; else -> Prefs.fShowQuick = v } }
 
 @Composable
-fun HomeEditSheet(onDismiss: () -> Unit) = SettingsSheet("עריכת מסך הבית", onDismiss) {
+fun HomeEditSheet(onDismiss: () -> Unit) = SettingsSheet("עריכת מסך הבית", onDismiss) { HomeEditContent() }
+
+@Composable
+fun HomeEditContent() {
     val order = homeOrder()
     SetSection("סדר ומה יופיע", footer = "החצים מזיזים חלק למעלה או למטה. המתג מציג או מסתיר אותו.") {
         order.forEachIndexed { i, k ->

@@ -442,7 +442,15 @@ class MainActivity : ComponentActivity() {
             observing = true
         }
         reload()
-        AnalyzeWorker.start(this)
+        lifecycleScope.launch {
+            // sorting made no progress since the last time the app was opened → start it again
+            delay(4000)
+            val (done, total) = Repo.analysisProgress()
+            val sp = getSharedPreferences("guard", MODE_PRIVATE)
+            if (done < total && done == sp.getInt("last_done", -1)) AnalyzeWorker.restart(this@MainActivity) else AnalyzeWorker.start(this@MainActivity)
+            sp.edit().putInt("last_done", done).apply()
+            GPhotosWorker.schedule(this@MainActivity, 10)
+        }
     }
 
     fun reload(delayMs: Long = 0) {

@@ -157,6 +157,11 @@ object FaceIndexer {
     /** Finds faces in photos with people, and groups them by person. Runs inside the background worker. */
     fun run(ctx: Context, stopped: () -> Boolean) {
         val db = Db.get(ctx).writableDatabase
+        val guard = ctx.getSharedPreferences("guard", Context.MODE_PRIVATE)
+        guard.getLong("face", 0L).takeIf { it != 0L }?.let { bad ->
+            db.insertWithOnConflict("faces_done", null, ContentValues().apply { put("media_id", bad) }, SQLiteDatabase.CONFLICT_IGNORE)
+            guard.edit().remove("face").commit()
+        }
         val done = FacesDb.done(db)
         val analysis = Db.get(ctx).allAnalysis()
         val todo = queryMedia(ctx).filter { !it.isVideo && !it.isScreenshot && it.id !in done && (analysis[it.id]?.let { a -> a.faces > 0 && a.bigFace >= 0.04f } == true) }
@@ -171,9 +176,10 @@ object FaceIndexer {
         try {
             for (m in todo) {
                 if (stopped()) return
+                guard.edit().putLong("face", m.id).commit()
                 try {
                     val bmp = ctx.contentResolver.loadThumbnail(m.uri, Size(1024, 1024), null)
-                    val faces = Tasks.await(det.process(InputImage.fromBitmap(bmp, 0)))
+                    val faces = Tasks.await(det.process(InputImage.fromBitmap(bmp, 0)), 25, java.util.concurrent.TimeUnit.SECONDS)
                     val w = bmp.width.toFloat(); val h = bmp.height.toFloat()
                     for (f in faces) {
                         val box = f.boundingBox
@@ -204,7 +210,8 @@ object FaceIndexer {
                         })
                     }
                     bmp.recycle()
-                } catch (_: Exception) {}
+                } catch (_: Throwable) {}
+                guard.edit().remove("face").apply()
                 db.insertWithOnConflict("faces_done", null, ContentValues().apply { put("media_id", m.id) }, SQLiteDatabase.CONFLICT_IGNORE)
             }
         } finally { det.close(); emb.close() }

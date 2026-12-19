@@ -1,6 +1,10 @@
 package com.ilan.gallery
 
 import android.content.Context
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -11,6 +15,13 @@ const val PHOTOS_SCOPE = "https://www.googleapis.com/auth/photoslibrary.appendon
 /** Uploads albums to Google Photos (Library API, app-created albums only). */
 object GPhotos {
     private const val BASE = "https://photoslibrary.googleapis.com/v1"
+    const val APP = "com.google.android.apps.photos"
+
+    /** bumps after every sync, so the "synced" marks refresh */
+    var version by androidx.compose.runtime.mutableIntStateOf(0)
+
+    fun isSynced(ctx: Context, key: String) = albumId(ctx, key) != null
+    fun syncedCount(ctx: Context) = prefs(ctx).all.keys.count { it.startsWith("a:") }
 
     class Http(val code: Int, msg: String) : Exception(msg)
 
@@ -64,6 +75,7 @@ object GPhotos {
      * Creates (or reuses) a Google Photos album and uploads the items not uploaded before.
      * Returns how many were added.
      */
+    @Synchronized
     fun sync(ctx: Context, token: String, key: String, title: String, items: List<MediaItem>, progress: (Int, Int) -> Unit): Int {
         var gid = albumId(ctx, key)
         if (gid == null) {
@@ -100,6 +112,75 @@ object GPhotos {
             markUploaded(ctx, key, ok)
             added += ok.size
         }
+        android.os.Handler(android.os.Looper.getMainLooper()).post { version++ }
         return added
+    }
+}
+
+@androidx.compose.runtime.Composable
+fun GPhotosIcon(size: androidx.compose.ui.unit.Dp) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val bmp = androidx.compose.runtime.remember {
+        try {
+            ctx.packageManager.getApplicationIcon(GPhotos.APP).toBitmap(128, 128).asImageBitmap()
+        } catch (_: Exception) { null }
+    }
+    if (bmp != null) androidx.compose.foundation.Image(bmp, "גוגל תמונות", Modifier.size(size))
+    else androidx.compose.material3.Text("☁️", fontSize = androidx.compose.ui.unit.TextUnit(size.value * 0.8f, androidx.compose.ui.unit.TextUnitType.Sp))
+}
+
+/** Background sync of albums to Google Photos (only when the user already gave permission once) */
+class GPhotosWorker(ctx: Context, params: androidx.work.WorkerParameters) : androidx.work.CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): androidx.work.ListenableWorker.Result {
+        val ctx = applicationContext
+        val force = inputData.getBoolean("force", false)
+        if (!force && !Prefs.gpAuto && !Prefs.gpUpdate) return androidx.work.ListenableWorker.Result.success()
+        val token = try {
+            val req = com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
+                .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(PHOTOS_SCOPE))).build()
+            val res = com.google.android.gms.tasks.Tasks.await(com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(ctx).authorize(req))
+            if (res.hasResolution()) null else res.accessToken
+        } catch (_: Exception) { null }
+        if (token == null) {
+            Prefs.gpStatus = "צריך לאשר פעם אחת: באלבום ⋮ ← העלאה לגוגל תמונות"
+            return androidx.work.ListenableWorker.Result.success()
+        }
+        val albums = Db.get(ctx).albums()
+        val targets = albums.filter { a ->
+            val synced = GPhotos.isSynced(ctx, "a:${a.id}")
+            (synced && (Prefs.gpUpdate || force)) || (!synced && Prefs.gpAuto && a.id > Prefs.gpSince)
+        }
+        if (targets.isEmpty()) { Prefs.gpStatus = "הכל מסונכרן"; return androidx.work.ListenableWorker.Result.success() }
+        val byId = try { queryMedia(ctx).associateBy { it.id } } catch (_: Exception) { return androidx.work.ListenableWorker.Result.retry() }
+        var added = 0
+        try {
+            for (a in targets) {
+                if (isStopped) return androidx.work.ListenableWorker.Result.retry()
+                val items = a.itemIds.mapNotNull { byId[it] }
+                if (items.isEmpty()) continue
+                added += GPhotos.sync(ctx, token, "a:${a.id}", a.name, items) { i, n -> Prefs.gpStatus = "מעלה \"${a.name}\" $i מתוך $n" }
+            }
+        } catch (e: GPhotos.Http) {
+            Prefs.gpStatus = "הסנכרון נכשל (${e.code})"
+            return if (e.code >= 500) androidx.work.ListenableWorker.Result.retry() else androidx.work.ListenableWorker.Result.success()
+        } catch (e: Exception) {
+            Prefs.gpStatus = "הסנכרון ייקח שוב כשיהיה חיבור"
+            return androidx.work.ListenableWorker.Result.retry()
+        }
+        Prefs.gpStatus = "סונכרן לאחרונה: " + java.text.SimpleDateFormat("d/M HH:mm", java.util.Locale("he")).format(java.util.Date()) +
+            if (added > 0) " · $added פריטים חדשים" else ""
+        return androidx.work.ListenableWorker.Result.success()
+    }
+
+    companion object {
+        fun schedule(ctx: Context, delaySec: Long = 30, force: Boolean = false) {
+            if (!force && !Prefs.gpAuto && !Prefs.gpUpdate) return
+            val c = androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(if (Prefs.gpWifi) androidx.work.NetworkType.UNMETERED else androidx.work.NetworkType.CONNECTED).build()
+            val req = androidx.work.OneTimeWorkRequestBuilder<GPhotosWorker>()
+                .setConstraints(c).setInitialDelay(delaySec, java.util.concurrent.TimeUnit.SECONDS)
+                .setInputData(androidx.work.workDataOf("force" to force)).build()
+            androidx.work.WorkManager.getInstance(ctx).enqueueUniqueWork("gphotos", androidx.work.ExistingWorkPolicy.REPLACE, req)
+        }
     }
 }
