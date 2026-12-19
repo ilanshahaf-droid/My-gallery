@@ -329,7 +329,12 @@ fun PeopleRow(act: MainActivity) {
 @Composable
 fun PeopleScreen(act: MainActivity) {
     val ctx = LocalContext.current
-    LaunchedEffect(Unit) { People.reload(ctx) }
+    val (done0, total0) = Repo.analysisProgress()
+    LaunchedEffect(Unit) {
+        People.reload(ctx)
+        // keep refreshing while photos are still being sorted, so new faces show up
+        if (done0 < total0) while (true) { kotlinx.coroutines.delay(5000); Repo.reloadAnalysis(ctx); People.reload(ctx); val (d, t) = Repo.analysisProgress(); if (d >= t) break }
+    }
     val named = People.named()
     val unnamed = People.visibleUnnamed()
     val (done, total) = remember(Repo.media, Repo.analysis) { Repo.analysisProgress() }

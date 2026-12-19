@@ -273,7 +273,7 @@ fun AlbumsTab(act: MainActivity) {
             else -> Repo.albums
         }.filter { ess == null || albumKey(it) in ess }
     }
-    val events = remember(Repo.media, Repo.analysis) { Events.build(Repo.media, Repo.analysis) }
+    val events = remember(Repo.media, Repo.analysis, Repo.albums) { Events.unsaved(Events.build(Repo.media, Repo.analysis), Repo.albums) }
     LaunchedEffect(events.size) { Places.resolve(ctx, events.map { it.lat to it.lng }) }
     BackHandler(sel.isNotEmpty()) { sel = emptySet() }
     fun toggle(k: String) { sel = if (k in sel) sel - k else sel + k }

@@ -155,6 +155,13 @@ fun distanceKm(a1: Double, o1: Double, a2: Double, o2: Double): Double {
 }
 
 object Events {
+    /** Events not yet saved as an album (most of their photos are already in one album) */
+    fun unsaved(events: List<PhotoEvent>, albums: List<Album>): List<PhotoEvent> {
+        if (albums.isEmpty()) return events
+        val sets = albums.map { it.itemIds.toHashSet() }
+        return events.filter { e -> sets.none { s -> e.items.count { it.id in s } >= e.items.size * 0.8 } }
+    }
+
     /** Splits the camera roll into outings: a new one starts after a long gap or a big move */
     fun build(media: List<MediaItem>, analysis: Map<Long, Analysis>): List<PhotoEvent> {
         val cam = media.filter { !it.isScreenshot && !it.isWhatsApp && !it.isDownload && (it.isCamera || it.path.startsWith("DCIM", true)) }

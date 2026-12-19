@@ -67,8 +67,10 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val text = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
         try {
-            for (m in todo) {
+            for ((i, m) in todo.withIndex()) {
                 if (isStopped) return@withContext Result.retry()
+                // every so often, group the faces found so far — people appear while sorting continues
+                if (i > 0 && i % 120 == 0 && Prefs.facesOn) try { FaceIndexer.run(ctx) { isStopped } } catch (_: Exception) {}
                 val a = try {
                     analyze(ctx, m, faces, text, labeler)
                 } catch (e: Exception) {
