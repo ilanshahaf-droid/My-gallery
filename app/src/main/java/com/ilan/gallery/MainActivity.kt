@@ -40,6 +40,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import java.io.File
 
 sealed class Screen {
@@ -115,7 +116,7 @@ class MainActivity : ComponentActivity() {
         val req = com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
             .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(DRIVE_SCOPE))).build()
         val res = try {
-            kotlinx.coroutines.tasks.await(com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).authorize(req))
+            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this@MainActivity).authorize(req).await()
         } catch (e: Exception) {
             toast(this, "לא ניתן להתחבר ל-Google: ${e.message?.take(80) ?: ""}"); return null
         }
@@ -156,7 +157,7 @@ class MainActivity : ComponentActivity() {
                 var ok = 0
                 for (f in list) {
                     val target = FileRepo.uniqueTarget(dir, DriveApi.fileName(f))
-                    try { DriveApi.download(t, f, target); FileRepo.scan(this, target.absolutePath); ok++ } catch (e: DriveApi.AuthError) { throw e } catch (_: Exception) { target.delete() }
+                    try { DriveApi.download(t, f, target); FileRepo.scan(this@MainActivity, target.absolutePath); ok++ } catch (e: DriveApi.AuthError) { throw e } catch (_: Exception) { target.delete() }
                 }
                 ok
             } ?: 0
@@ -205,7 +206,7 @@ class MainActivity : ComponentActivity() {
             var done = 0
             val n = drive { t ->
                 for (u in uris) {
-                    val (name, size0) = uriSize(this, u)
+                    val (name, size0) = uriSize(this@MainActivity, u)
                     driveBusy = "מעלה ${done + 1} מתוך ${uris.size}: $name"
                     val mime = contentResolver.getType(u) ?: "application/octet-stream"
                     if (size0 != null) {
