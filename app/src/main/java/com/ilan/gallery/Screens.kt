@@ -136,6 +136,7 @@ fun GalleryScreen(act: MainActivity) {
     var settings by remember { mutableStateOf(false) }
     var filtering by remember { mutableStateOf(false) }
     var cloudPick by remember { mutableStateOf(false) }
+    var photosPick by remember { mutableStateOf<List<MediaItem>?>(null) }
     var gMenu by remember { mutableStateOf(false) }
     BackHandler(selected.isNotEmpty()) { selected = emptySet() }
     BackHandler(selected.isEmpty() && (act.cat != Cat.ALL || act.gFilter.active)) { act.cat = Cat.ALL; act.gFilter = GFilter() }
@@ -207,7 +208,9 @@ fun GalleryScreen(act: MainActivity) {
     if (cloudPick) CloudPickDialog(
         onDismiss = { cloudPick = false },
         onCloud = { k -> cloudPick = false; act.cloudQueue = items.filter { it.id in selected }.map { File(it.data) }; selected = emptySet(); act.openCloud(k) },
+        onPhotos = { cloudPick = false; photosPick = items.filter { it.id in selected } },
     ) { pkg -> cloudPick = false; shareMedia(ctx, items.filter { it.id in selected }, pkg); selected = emptySet() }
+    photosPick?.let { GPhotosTargetDialog(it) { photosPick = null; selected = emptySet() } }
     if (settings) GallerySettings { settings = false }
     if (filtering) FilterDialog(act.gFilter, onDismiss = { filtering = false }) {
         act.gFilter = it; selected = emptySet(); scope.launch { act.galleryGrid.scrollToItem(0) }
@@ -556,6 +559,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
     var info by remember { mutableStateOf(false) }
     var addAlbum by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var photosOne by remember { mutableStateOf<MediaItem?>(null) }
     var memDlg by remember { mutableStateOf(false) }
     LaunchedEffect(pager.currentPage) { zoomed = false }
     val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
@@ -587,8 +591,10 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                         CloudKind.entries.forEach { k ->
                             DropdownMenuItem({ Text("העלאה ל-${k.title}") }, { menu = false; act.cloudQueue = listOf(File(cur.data)); act.openCloud(k) })
                         }
+                        DropdownMenuItem({ Text("העלאה לגוגל תמונות…") }, { menu = false; photosOne = cur })
                     }
                 }
+                photosOne?.let { GPhotosTargetDialog(listOf(it)) { photosOne = null } }
             }
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).navigationBarsPadding()

@@ -36,7 +36,18 @@ object GPhotos {
     private fun markUploaded(ctx: Context, key: String, ids: Collection<Long>) {
         prefs(ctx).edit().putString("u:$key", (uploaded(ctx, key) + ids).joinToString(",")).apply()
     }
-    fun forget(ctx: Context, key: String) { prefs(ctx).edit().remove("a:$key").remove("u:$key").apply() }
+    fun forget(ctx: Context, key: String) { prefs(ctx).edit().remove("a:$key").remove("u:$key").remove("t:$key").apply() }
+
+    const val LIBRARY = "lib"   // upload without an album
+
+    /** Albums this app created in Google Photos (the only ones Google lets it add to): key → title */
+    fun albums(ctx: Context): List<Pair<String, String>> {
+        val p = prefs(ctx).all
+        return p.keys.filter { it.startsWith("a:") }.map { it.removePrefix("a:") }
+            .map { k -> k to ((p["t:$k"] as? String) ?: Repo.albums.firstOrNull { "a:${it.id}" == k }?.name
+                ?: Repo.buckets().firstOrNull { "b:${it.key}" == k }?.title ?: "אלבום") }
+            .sortedBy { it.second }
+    }
 
     private fun json(token: String, method: String, path: String, body: JSONObject?): JSONObject {
         val c = URL(BASE + path).openConnection() as HttpURLConnection
@@ -79,10 +90,10 @@ object GPhotos {
      */
     @Synchronized
     fun sync(ctx: Context, token: String, key: String, title: String, items: List<MediaItem>, progress: (Int, Int) -> Unit): Int {
-        var gid = albumId(ctx, key)
-        if (gid == null) {
+        var gid = if (key == LIBRARY) null else albumId(ctx, key)
+        if (gid == null && key != LIBRARY) {
             gid = createAlbum(token, title)
-            prefs(ctx).edit().putString("a:$key", gid).apply()
+            prefs(ctx).edit().putString("a:$key", gid).putString("t:$key", title).apply()
         }
         val done = uploaded(ctx, key)
         val todo = items.filter { it.id !in done }
@@ -97,7 +108,7 @@ object GPhotos {
             val arr = JSONArray()
             tokens.forEach { (m, t) -> arr.put(JSONObject().put("simpleMediaItem", JSONObject().put("uploadToken", t).put("fileName", m.name))) }
             val res = try {
-                json(token, "POST", "/mediaItems:batchCreate", JSONObject().put("albumId", gid).put("newMediaItems", arr))
+                json(token, "POST", "/mediaItems:batchCreate", JSONObject().apply { if (gid != null) put("albumId", gid) }.put("newMediaItems", arr))
             } catch (e: Http) {
                 // album was deleted in Google Photos → make a new one next time
                 if (e.code == 400 || e.code == 404) forget(ctx, key)

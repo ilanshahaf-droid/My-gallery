@@ -161,7 +161,11 @@ class MainActivity : ComponentActivity() {
                     tok = photosToken(true) ?: throw e
                     run(tok!!)
                 }
-                result = if (n == 0) "הכל כבר נמצא באלבום \"$title\" בגוגל תמונות" else "הועלו $n פריטים לאלבום \"$title\" בגוגל תמונות"
+                result = when {
+                    key == GPhotos.LIBRARY -> if (n == 0) "הפריטים כבר הועלו לגוגל תמונות" else "הועלו $n פריטים לגוגל תמונות"
+                    n == 0 -> "הכל כבר נמצא באלבום \"$title\" בגוגל תמונות"
+                    else -> "הועלו $n פריטים לאלבום \"$title\" בגוגל תמונות"
+                }
             } catch (e: GPhotos.Http) {
                 result = if (e.code == 403) "גוגל סירבה: צריך להפעיל את Photos Library API בפרויקט" else "ההעלאה נכשלה (${e.code})"
             } catch (e: Exception) {

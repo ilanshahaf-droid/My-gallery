@@ -55,6 +55,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -587,7 +589,7 @@ fun FilesScreen(act: MainActivity) {
 }
 
 @Composable
-fun CloudPickDialog(onDismiss: () -> Unit, onCloud: (CloudKind) -> Unit, onPick: (String) -> Unit) {
+fun CloudPickDialog(onDismiss: () -> Unit, onCloud: (CloudKind) -> Unit, onPhotos: (() -> Unit)? = null, onPick: (String) -> Unit) {
     val ctx = LocalContext.current
     val others = QuickTargets.drop(1).filter { t -> isInstalled(ctx, t.second) && CloudKind.entries.none { it.appPkg == t.second } }
     androidx.compose.material3.AlertDialog(
@@ -603,6 +605,14 @@ fun CloudPickDialog(onDismiss: () -> Unit, onCloud: (CloudKind) -> Unit, onPick:
                             Text(k.title, fontSize = 16.sp)
                             Text(if (k.connected) "בתוך הגלריה — בוחרים תיקייה ומעלים" else "התחברות ואז העלאה", fontSize = 12.sp, color = Muted)
                         }
+                    }
+                }
+                if (onPhotos != null) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPhotos() }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    GPhotosIcon(30.dp); Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("גוגל תמונות", fontSize = 16.sp)
+                        Text("לספרייה, לאלבום קיים או לאלבום חדש", fontSize = 12.sp, color = Muted)
                     }
                 }
                 others.forEach { (name, pkg) ->
@@ -842,4 +852,40 @@ private fun FileRow(
         }
         HorizontalDivider(Modifier.padding(start = 64.dp), color = MaterialTheme.colorScheme.surfaceVariant)
     }
+}
+
+
+/** Where to put the photos in Google Photos */
+@Composable
+fun GPhotosTargetDialog(items: List<MediaItem>, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val act = ctx as MainActivity
+    var naming by remember { mutableStateOf(false) }
+    val albums = remember(GPhotos.version) { GPhotos.albums(ctx) }
+    if (naming) {
+        NameDialog("אלבום חדש בגוגל תמונות", "", onDismiss = { naming = false }) { n ->
+            naming = false; onDismiss(); act.uploadToGooglePhotos("x:${System.currentTimeMillis()}", n.trim(), items)
+        }
+        return
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("העלאה לגוגל תמונות · ${items.size}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                @Composable fun opt(icon: String, title: String, sub: String?, onClick: () -> Unit) =
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(icon, fontSize = 22.sp); Spacer(Modifier.width(12.dp))
+                        Column { Text(title, fontSize = 16.sp); if (sub != null) Text(sub, fontSize = 12.sp, color = Muted) }
+                    }
+                opt("🖼️", "לספרייה, בלי אלבום", null) { onDismiss(); act.uploadToGooglePhotos(GPhotos.LIBRARY, "", items) }
+                opt("➕", "אלבום חדש…", null) { naming = true }
+                if (albums.isNotEmpty()) Text("אלבומים שהגלריה יצרה בגוגל תמונות", fontSize = 13.sp, color = Muted, modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 4.dp))
+                albums.forEach { (key, title) -> opt("📚", title, null) { onDismiss(); act.uploadToGooglePhotos(key, title, items) } }
+                Text("גוגל מאפשרת להוסיף תמונות רק לאלבומים שהגלריה עצמה יצרה, ולכן אלבומים אחרים שלך בגוגל תמונות לא מופיעים כאן.",
+                    fontSize = 12.sp, color = Muted, modifier = Modifier.padding(12.dp))
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
+    )
 }
