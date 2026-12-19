@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -135,6 +136,7 @@ fun GalleryScreen(act: MainActivity) {
     var settings by remember { mutableStateOf(false) }
     var filtering by remember { mutableStateOf(false) }
     var cloudPick by remember { mutableStateOf(false) }
+    var gMenu by remember { mutableStateOf(false) }
     BackHandler(selected.isNotEmpty()) { selected = emptySet() }
     BackHandler(selected.isEmpty() && (act.cat != Cat.ALL || act.gFilter.active)) { act.cat = Cat.ALL; act.gFilter = GFilter() }
 
@@ -146,20 +148,23 @@ fun GalleryScreen(act: MainActivity) {
     Column(Modifier.fillMaxSize()) {
         if (selected.isEmpty()) {
             TopBar("התמונות שלי", subtitle = if (items.size == media.size) "${fmtNum(media.size)} פריטים" else "${fmtNum(items.size)} מתוך ${fmtNum(media.size)}") {
+                IconButton(onClick = { act.go(Screen.Search()) }) { Icon(Icons.Filled.Search, "חיפוש", tint = Muted) }
                 TextButton(onClick = { filtering = true }) {
                     Text(if (act.gFilter.active) "סינון ●" else "סינון", color = if (act.gFilter.active) MaterialTheme.colorScheme.primary else Muted)
                 }
-                SettingsButton { settings = true }
+                Box {
+                    IconButton(onClick = { gMenu = true }) { Icon(Icons.Filled.MoreVert, "עוד", tint = Muted) }
+                    DropdownMenu(gMenu, { gMenu = false }) {
+                        DropdownMenuItem({ Text("🧹 ניקוי הגלריה") }, { gMenu = false; act.go(Screen.Cleanup) })
+                        DropdownMenuItem({ Text("⚙️ הגדרות") }, { gMenu = false; settings = true })
+                    }
+                }
             }
         } else {
             val sel = items.filter { it.id in selected }
             SelectionBar(selected.size, sizeOf(ctx, sel), onClear = { selected = emptySet() },
                 onAll = { selected = items.map { it.id }.toSet() }) {
-                BarAction("📚", "לאלבום") { addAlbum = true }
-                BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
-                QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
-                BarAction("☁️", "לענן") { cloudPick = true }
-                BarAction("🗑️", "מחיקה") { act.trash(sel) { selected = emptySet() } }
+                PhotoActions(act, sel, { selected = emptySet() }) { BarAction("☁️", "לענן") { cloudPick = true } }
             }
         }
         if (act.partialAccess) {
@@ -264,6 +269,8 @@ fun AlbumsTab(act: MainActivity) {
             else -> Repo.albums
         }.filter { ess == null || albumKey(it) in ess }
     }
+    val events = remember(Repo.media, Repo.analysis) { Events.build(Repo.media, Repo.analysis) }
+    LaunchedEffect(events.size) { Places.resolve(ctx, events.map { it.lat to it.lng }) }
     BackHandler(sel.isNotEmpty()) { sel = emptySet() }
     fun toggle(k: String) { sel = if (k in sel) sel - k else sel + k }
     fun long(k: String) { if (sel.isEmpty() && Prefs.haptic) haptic.performHapticFeedback(HapticFeedbackType.LongPress); toggle(k) }
@@ -298,6 +305,7 @@ fun AlbumsTab(act: MainActivity) {
             if (ess != null) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text("מוצגים רק האלבומים החיוניים · אפשר לשנות בהגדרות", fontSize = 12.sp, color = Muted)
             }
+            if (sel.isEmpty() && events.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { EventsRow(act, events) }
             item(span = { GridItemSpan(maxLineSpan) }) { Text("האלבומים שלי", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
             if (albums.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -419,10 +427,7 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
                     Db.get(ctx).removeFromAlbum(album.id, selected); selected = emptySet()
                     scope.launch { Repo.reloadAlbums(ctx) }
                 }
-                BarAction("📚", "לאלבום") { addAlbum = true }
-                BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
-                QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
-                BarAction("🗑️", "מחיקה") { act.trash(sel) { selected = emptySet() } }
+                PhotoActions(act, sel, { selected = emptySet() })
             }
         }
         MediaGrid(items, s.grid, selected, { selected = it }, { i -> act.go(Screen.Viewer(items.map { it.id }, i)) },
@@ -469,10 +474,7 @@ fun BucketScreen(act: MainActivity, s: Screen.Bucket) {
         else {
             val sel = items.filter { it.id in selected }
             SelectionBar(selected.size, sizeOf(ctx, sel), onClear = { selected = emptySet() }, onAll = { selected = items.map { it.id }.toSet() }) {
-                BarAction("📚", "לאלבום") { addAlbum = true }
-                BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
-                QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
-                BarAction("🗑️", "מחיקה") { act.trash(sel) { selected = emptySet() } }
+                PhotoActions(act, sel, { selected = emptySet() })
             }
         }
         MediaGrid(items, s.grid, selected, { selected = it }, { i -> act.go(Screen.Viewer(items.map { it.id }, i)) })
@@ -494,6 +496,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
     var info by remember { mutableStateOf(false) }
     var addAlbum by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var memDlg by remember { mutableStateOf(false) }
     LaunchedEffect(pager.currentPage) { zoomed = false }
     val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
 
@@ -520,6 +523,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                         if (!cur.isVideo) DropdownMenuItem({ Text("הגדרה בתור… (רקע / איש קשר)") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_ATTACH_DATA) })
                         DropdownMenuItem({ Text("פתיחה באמצעות…") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_VIEW) })
                         DropdownMenuItem({ Text("הצגה בתיקייה (קבצים)") }, { menu = false; act.openInFiles(File(cur.data).parentFile) })
+                        if (!cur.isVideo) DropdownMenuItem({ Text("💝 הוספה ל'הזכרונות שלנו'") }, { menu = false; memDlg = true })
                         CloudKind.entries.forEach { k ->
                             DropdownMenuItem({ Text("העלאה ל-${k.title}") }, { menu = false; act.cloudQueue = listOf(File(cur.data)); act.openCloud(k) })
                         }
@@ -541,6 +545,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
     }
     if (addAlbum) AddToAlbumDialog(listOf(cur.id)) { addAlbum = false }
     if (info) InfoDialog(cur) { info = false }
+    if (memDlg) MemoriesDialog(act, listOf(cur)) { memDlg = false }
 }
 
 @Composable

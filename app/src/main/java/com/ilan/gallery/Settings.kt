@@ -189,6 +189,10 @@ object Prefs {
     var odEmail by PStr("od_email", "")
     var odFree by PStr("od_free", "")
     var odRefresh by PStr("od_refresh", "")
+    // "הזכרונות שלנו" connection
+    var memRefresh by PStr("mem_refresh", "")
+    var memEmail by PStr("mem_email", "")
+    var memUid by PStr("mem_uid", "")
 
     val essentials: Set<String> get() = aEssential.split('\n').filter { it.isNotBlank() }.toSet()
 }
@@ -387,6 +391,12 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
         }
         SetPick("רגישות לזיהוי מסמכים וטפסים", listOf("נמוכה – רק דפים מלאים בטקסט", "רגילה", "גבוהה – גם פתקים וקבלות"), Prefs.docSense) { Prefs.docSense = it }
         SetLink("מיון מחדש של כל התמונות", sub = "מתחיל את הסריקה מההתחלה", divider = false) { rescan = true }
+    }
+    SetSection("חיבורים") {
+        SetLink("💝 הזכרונות שלנו", if (Prefs.memRefresh.isNotBlank()) Prefs.memEmail.ifBlank { "מחובר" } else "לא מחובר",
+            sub = if (Prefs.memRefresh.isNotBlank()) "לחיצה כדי להתנתק" else "מתחברים בפעם הראשונה ששולחים תמונות", divider = false) {
+            if (Prefs.memRefresh.isNotBlank()) { MemoriesApi.signOut(); toast(ctx, "נותק מ'הזכרונות שלנו'") }
+        }
     }
     SetSection("בחירה") {
         SetSwitch("לחיצה על תאריך בוחרת את כל התמונות שלו", "בזמן בחירה", Prefs.gHeaderSelect) { Prefs.gHeaderSelect = it }

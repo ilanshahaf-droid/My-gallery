@@ -16,6 +16,9 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetector
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.label.ImageLabeler
+import com.google.mlkit.vision.label.ImageLabeling
+import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -59,23 +62,24 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 .build()
         )
         val text = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val labeler = ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS)
         try {
             for (m in todo) {
                 if (isStopped) return@withContext Result.retry()
                 val a = try {
-                    analyze(ctx, m, faces, text)
+                    analyze(ctx, m, faces, text, labeler)
                 } catch (e: Exception) {
-                    Analysis(0, 0f, 0, 0f) // unreadable file: don't try it again every time
+                    Analysis(0, 0f, 0, 0f, v = ANALYSIS_VERSION) // unreadable file: don't try it again every time
                 }
                 db.putAnalysis(m.id, a)
             }
         } finally {
-            faces.close(); text.close()
+            faces.close(); text.close(); labeler.close()
         }
         Result.success()
     }
 
-    private fun analyze(ctx: Context, m: MediaItem, faceDet: FaceDetector, textRec: TextRecognizer): Analysis {
+    private fun analyze(ctx: Context, m: MediaItem, faceDet: FaceDetector, textRec: TextRecognizer, labeler: ImageLabeler): Analysis {
         val bmp = ctx.contentResolver.loadThumbnail(m.uri, Size(720, 720), null)
         try {
             val img = InputImage.fromBitmap(bmp, 0)
@@ -90,11 +94,37 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 lines += b.lines.size
                 b.boundingBox?.let { area += it.width() * it.height() / (w * h) }
             }
-            return Analysis(found.size, big, lines, area.coerceAtMost(1f))
+            val labels = try {
+                Tasks.await(labeler.process(img)).filter { it.confidence >= 0.6f }.joinToString(",") { it.text.lowercase() }
+            } catch (_: Exception) { "" }
+            val (lat, lng) = gps(ctx, m)
+            return Analysis(found.size, big, lines, area.coerceAtMost(1f),
+                labels = labels, text = t.text.lowercase().take(600), hash = dHash(bmp), lat = lat, lng = lng, v = ANALYSIS_VERSION)
         } finally {
             bmp.recycle()
         }
     }
+
+    /** Location from the photo's EXIF (needs the "media location" permission) */
+    private fun gps(ctx: Context, m: MediaItem): Pair<Double, Double> = try {
+        val u = android.provider.MediaStore.setRequireOriginal(m.uri)
+        ctx.contentResolver.openInputStream(u)?.use { s ->
+            androidx.exifinterface.media.ExifInterface(s).latLong?.let { it[0] to it[1] }
+        } ?: (0.0 to 0.0)
+    } catch (_: Exception) { 0.0 to 0.0 }
+
+    /** 64-bit difference hash: near-identical photos get (almost) the same number */
+    private fun dHash(src: android.graphics.Bitmap): Long {
+        val b = android.graphics.Bitmap.createScaledBitmap(src, 9, 8, true)
+        var h = 0L
+        for (y in 0 until 8) for (x in 0 until 8) {
+            val l = lum(b.getPixel(x, y)); val r = lum(b.getPixel(x + 1, y))
+            h = (h shl 1) or (if (l > r) 1L else 0L)
+        }
+        if (b !== src) b.recycle()
+        return if (h == 0L) 1L else h
+    }
+    private fun lum(c: Int) = (android.graphics.Color.red(c) * 299 + android.graphics.Color.green(c) * 587 + android.graphics.Color.blue(c) * 114) / 1000
 
     companion object {
         fun start(ctx: Context) {

@@ -38,7 +38,17 @@ data class MediaItem(
 }
 
 /** What the on-device analysis found in a photo */
-data class Analysis(val faces: Int, val bigFace: Float, val textLines: Int, val textArea: Float) {
+const val ANALYSIS_VERSION = 2
+
+data class Analysis(
+    val faces: Int, val bigFace: Float, val textLines: Int, val textArea: Float,
+    val labels: String = "",      // on-device image labels (English, comma separated)
+    val text: String = "",        // recognised (Latin) text, lower case
+    val hash: Long = 0L,          // 64-bit difference hash, for finding duplicates
+    val lat: Double = 0.0, val lng: Double = 0.0,
+    val v: Int = 1,
+) {
+    val hasGps get() = lat != 0.0 || lng != 0.0
     /** Sensitivity from the settings: 0 low, 1 normal, 2 high */
     val isDocument get() = when (Prefs.docSense) {
         0 -> textLines >= 10 || textArea > 0.25f
@@ -166,7 +176,7 @@ object Repo {
     /** Photos still waiting for on-device analysis */
     fun analysisProgress(): Pair<Int, Int> {
         var total = 0; var done = 0
-        for (m in media) if (!m.isVideo) { total++; if (analysis.containsKey(m.id)) done++ }
+        for (m in media) if (!m.isVideo) { total++; if ((analysis[m.id]?.v ?: 0) >= ANALYSIS_VERSION) done++ }
         return done to total
     }
 
@@ -185,26 +195,36 @@ object Repo {
 }
 
 /** Local database: analysis results + virtual albums (photos stay where they are) */
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "gallery.db", null, 1) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "gallery.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE analysis(id INTEGER PRIMARY KEY, faces INTEGER, big_face REAL, text_lines INTEGER, text_area REAL)")
+        db.execSQL("CREATE TABLE analysis(id INTEGER PRIMARY KEY, faces INTEGER, big_face REAL, text_lines INTEGER, text_area REAL, " +
+            "labels TEXT, txt TEXT, hash INTEGER, lat REAL, lng REAL, v INTEGER)")
         db.execSQL("CREATE TABLE albums(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created INTEGER)")
         db.execSQL("CREATE TABLE album_items(album_id INTEGER, media_id INTEGER, added INTEGER, PRIMARY KEY(album_id, media_id))")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            for (col in listOf("labels TEXT", "txt TEXT", "hash INTEGER", "lat REAL", "lng REAL", "v INTEGER"))
+                db.execSQL("ALTER TABLE analysis ADD COLUMN $col")
+        }
+    }
 
     fun allAnalysis(): Map<Long, Analysis> {
         val out = HashMap<Long, Analysis>()
-        readableDatabase.rawQuery("SELECT id, faces, big_face, text_lines, text_area FROM analysis", null).use { c ->
-            while (c.moveToNext()) out[c.getLong(0)] = Analysis(c.getInt(1), c.getFloat(2), c.getInt(3), c.getFloat(4))
+        readableDatabase.rawQuery("SELECT id, faces, big_face, text_lines, text_area, labels, txt, hash, lat, lng, v FROM analysis", null).use { c ->
+            while (c.moveToNext()) out[c.getLong(0)] = Analysis(
+                c.getInt(1), c.getFloat(2), c.getInt(3), c.getFloat(4),
+                c.getString(5) ?: "", c.getString(6) ?: "", if (c.isNull(7)) 0L else c.getLong(7),
+                if (c.isNull(8)) 0.0 else c.getDouble(8), if (c.isNull(9)) 0.0 else c.getDouble(9),
+                if (c.isNull(10)) 1 else c.getInt(10))
         }
         return out
     }
 
     fun analyzedIds(): Set<Long> {
         val out = HashSet<Long>()
-        readableDatabase.rawQuery("SELECT id FROM analysis", null).use { c -> while (c.moveToNext()) out += c.getLong(0) }
+        readableDatabase.rawQuery("SELECT id FROM analysis WHERE v >= $ANALYSIS_VERSION", null).use { c -> while (c.moveToNext()) out += c.getLong(0) }
         return out
     }
 
@@ -213,6 +233,7 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "gallery.db",
     fun putAnalysis(id: Long, a: Analysis) {
         val v = ContentValues().apply {
             put("id", id); put("faces", a.faces); put("big_face", a.bigFace); put("text_lines", a.textLines); put("text_area", a.textArea)
+            put("labels", a.labels); put("txt", a.text); put("hash", a.hash); put("lat", a.lat); put("lng", a.lng); put("v", a.v)
         }
         writableDatabase.insertWithOnConflict("analysis", null, v, SQLiteDatabase.CONFLICT_REPLACE)
     }

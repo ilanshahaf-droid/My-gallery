@@ -49,6 +49,9 @@ sealed class Screen {
     data class AlbumView(val albumId: Long) : Screen() { val grid = LazyGridState() }
     data class Bucket(val key: String, val name: String) : Screen() { val grid = LazyGridState() }
     data class Cloud(val kind: CloudKind) : Screen()
+    data class Search(val initial: String = "") : Screen() { val grid = LazyGridState() }
+    data class Event(val key: Long) : Screen() { val grid = LazyGridState() }
+    data object Cleanup : Screen() { val grid = LazyGridState(); val grid2 = LazyGridState() }
 }
 
 class MainActivity : ComponentActivity() {
@@ -198,6 +201,25 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         handleMsRedirect(intent)
+        handleMemoriesRedirect(intent)
+    }
+
+    // ───────── "הזכרונות שלנו" sign-in with Google ─────────
+    var memVersion by mutableIntStateOf(0)
+    fun memoriesGoogle() {
+        val url = android.net.Uri.parse(MemoriesApi.googleUrl())
+        try { androidx.browser.customtabs.CustomTabsIntent.Builder().build().launchUrl(this, url) }
+        catch (e: Exception) { try { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, url)) } catch (_: Exception) {} }
+    }
+    private fun handleMemoriesRedirect(intent: android.content.Intent?) {
+        val d = intent?.data ?: return
+        if (d.scheme != "com.ilan.gallery" || d.host != "memories") return
+        val code = d.getQueryParameter("code")
+        if (code == null) { toast(this, d.getQueryParameter("error_description") ?: "ההתחברות בוטלה"); return }
+        lifecycleScope.launch {
+            val err = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { try { MemoriesApi.exchange(this@MainActivity, code) } catch (e: Exception) { "אין חיבור" } }
+            if (err == null) { toast(this@MainActivity, "מחובר ל'הזכרונות שלנו'"); memVersion++ } else toast(this@MainActivity, err)
+        }
     }
 
     suspend fun refreshAbout(k: CloudKind) {
@@ -334,6 +356,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        Places.load(this)
         checkPerms()
         if (!hasMedia) requestMedia()
         setContent {
@@ -359,7 +382,14 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    private var askedLocation = false
+    private val locationPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) { AnalyzeWorker.start(this) }
+
     private fun onMediaReady() {
+        if (!askedLocation && !granted(Manifest.permission.ACCESS_MEDIA_LOCATION)) {
+            askedLocation = true
+            try { locationPerm.launch(Manifest.permission.ACCESS_MEDIA_LOCATION) } catch (_: Exception) {}
+        }
         if (!observing) {
             contentResolver.registerContentObserver(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), true, observer)
             observing = true
@@ -391,9 +421,9 @@ class MainActivity : ComponentActivity() {
 
     fun requestMedia() {
         val perms = when {
-            Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
-            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            Build.VERSION.SDK_INT >= 34 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED, Manifest.permission.ACCESS_MEDIA_LOCATION)
+            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.ACCESS_MEDIA_LOCATION)
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.ACCESS_MEDIA_LOCATION)
         }
         permLauncher.launch(perms)
     }
@@ -421,6 +451,9 @@ fun Root(act: MainActivity) {
         is Screen.AlbumView -> AlbumScreen(act, top)
         is Screen.Bucket -> BucketScreen(act, top)
         is Screen.Cloud -> CloudScreen(act, top.kind)
+        is Screen.Search -> SearchScreen(act, top)
+        is Screen.Event -> EventScreen(act, top)
+        Screen.Cleanup -> CleanupScreen(act, Screen.Cleanup)
     }
 }
 

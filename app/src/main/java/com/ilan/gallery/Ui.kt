@@ -165,7 +165,7 @@ private fun shareDir(ctx: Context): File = File(ctx.cacheDir, "share").apply {
 }
 
 /** Smaller JPEG copy for sharing (max 1920px, no location data) */
-private fun reducedCopy(ctx: Context, m: MediaItem): File {
+internal fun reducedCopy(ctx: Context, m: MediaItem): File {
     val bmp = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ctx.contentResolver, m.uri)) { dec, info, _ ->
         val w = info.size.width; val h = info.size.height
         val s = 1920f / max(w, h)
