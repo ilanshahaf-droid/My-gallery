@@ -162,7 +162,7 @@ class MainActivity : ComponentActivity() {
                         GPhotos.sync(this@MainActivity, t, key, title, items) { i, n -> cloudBusy = "${prefix}מעלה לגוגל תמונות $i מתוך $n · $title" }
                     }
                 }
-                val n = try { run(tok) } catch (e: GPhotos.Http) {
+                val n = try { run(tok!!) } catch (e: GPhotos.Http) {
                     if (e.code != 401) throw e
                     tok = photosToken(true) ?: throw e
                     run(tok!!)
