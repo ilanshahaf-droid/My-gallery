@@ -212,12 +212,12 @@ fun shareMedia(ctx: Context, items: List<MediaItem>, pkg: String? = null) {
 }
 
 /** Opens one photo/video in another app: view, edit, or "set as" (wallpaper / contact photo) */
-fun openMediaWith(ctx: Context, m: MediaItem, action: String) {
+fun openMediaWith(ctx: Context, m: MediaItem, action: String, chooser: Boolean = false) {
     val i = Intent(action).setDataAndType(m.uri, m.mime.ifBlank { if (m.isVideo) "video/*" else "image/*" })
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
     if (action == Intent.ACTION_ATTACH_DATA) i.putExtra("mimeType", m.mime)
     // preferred photo editor from the settings
-    if (action == Intent.ACTION_EDIT && Prefs.gEditorPkg.isNotEmpty() && isInstalled(ctx, Prefs.gEditorPkg)) {
+    if (!chooser && action == Intent.ACTION_EDIT && Prefs.gEditorPkg.isNotEmpty() && isInstalled(ctx, Prefs.gEditorPkg)) {
         try { ctx.startActivity(i.setPackage(Prefs.gEditorPkg)); return } catch (_: Exception) { i.setPackage(null) }
     }
     val title = when (action) { Intent.ACTION_EDIT -> "עריכה באמצעות"; Intent.ACTION_ATTACH_DATA -> "הגדרה בתור"; else -> "פתיחה באמצעות" }

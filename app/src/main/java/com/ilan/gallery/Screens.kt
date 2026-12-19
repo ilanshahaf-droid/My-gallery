@@ -541,7 +541,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
-                        if (!cur.isVideo) DropdownMenuItem({ Text("עריכה") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_EDIT) })
+                        if (!cur.isVideo) DropdownMenuItem({ Text("עריכה באפליקציה אחרת") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_EDIT, chooser = true) })
                         if (!cur.isVideo) DropdownMenuItem({ Text("הגדרה בתור… (רקע / איש קשר)") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_ATTACH_DATA) })
                         DropdownMenuItem({ Text("פתיחה באמצעות…") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_VIEW) })
                         DropdownMenuItem({ Text("הצגה בתיקייה (קבצים)") }, { menu = false; act.openInFiles(File(cur.data).parentFile) })
@@ -558,6 +558,10 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 ViewerAction("📤", "שיתוף") { shareMedia(ctx, listOf(cur)) }
+                if (!cur.isVideo) ViewerAction("✏️", "עריכה") {
+                    if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) act.go(Screen.Editor(cur.id))
+                    else openMediaWith(ctx, cur, Intent.ACTION_EDIT)
+                }
                 quickTarget(ctx)?.let { t -> ViewerAction(if (t.second == "com.whatsapp") "🟢" else "⚡", t.first) { shareMedia(ctx, listOf(cur), t.second) } }
                 ViewerAction("📚", "לאלבום") { addAlbum = true }
                 ViewerAction("ℹ️", "פרטים") { info = true }

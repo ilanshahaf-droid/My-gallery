@@ -252,10 +252,12 @@ fun MemoriesDialog(act: MainActivity, items: List<MediaItem>, suggestTitle: Stri
     LaunchedEffect(signedIn, reload, act.memVersion) {
         if (act.memVersion > 0 && Prefs.memRefresh.isNotBlank()) signedIn = true
         if (!signedIn) return@LaunchedEffect
-        memories = null
+        memories = null; error = null
         try {
             val (l, t) = withContext(Dispatchers.IO) { MemoriesApi.list(ctx) to MemoriesApi.tabs(ctx) }
-            memories = l; tabs = t
+            memories = l; tabs = t; error = null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e   // the screen restarted the load — not an error
         } catch (e: Exception) {
             if (Prefs.memRefresh.isBlank()) signedIn = false else error = "לא ניתן לטעון את הזכרונות"
             memories = emptyList()
@@ -351,8 +353,8 @@ fun MemoriesDialog(act: MainActivity, items: List<MediaItem>, suggestTitle: Stri
                     val l = memories
                     if (l == null) Text("טוען…", color = Muted, modifier = Modifier.padding(16.dp))
                     else LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                        tabs.forEach { (key, name) ->
-                            val inTab = l.filter { it.tab == key }
+                        (tabs + ("__other" to "📁 אחר")).forEach { (key, name) ->
+                            val inTab = if (key == "__other") l.filter { it.tab !in tabs.keys } else l.filter { it.tab == key }
                             if (inTab.isNotEmpty()) {
                                 item(key = "h$key") { Text(name, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Muted, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)) }
                                 items(inTab, key = { it.id }) { m ->

@@ -390,7 +390,8 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
         SetSwitch("הפעלת סרטונים בנגן הווידאו של הטלפון", "כבוי: הסרטון מתנגן כאן, בתוך הגלריה", Prefs.gExternalPlayer, divider = false) { Prefs.gExternalPlayer = it }
     }
     SetSection("עריכה") {
-        SetLink("עורך תמונות", if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) "לשאול בכל פעם" else appLabel(ctx, Prefs.gEditorPkg), divider = false) { editorPick = true }
+        SetLink("עורך תמונות", if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) "העורך המובנה" else appLabel(ctx, Prefs.gEditorPkg),
+            sub = "חיתוך, סיבוב, התאמות, פילטרים וציור — בתוך האפליקציה", divider = false) { editorPick = true }
     }
     SetSection("מיון בטלפון", footer = "המיון לאנשים ולמסמכים נעשה בטלפון בלבד ורץ ברקע.") {
         SetSwitch("מיון אוטומטי של אנשים ומסמכים", checked = Prefs.autoSort) {
@@ -432,7 +433,7 @@ fun GallerySettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'גלר
     AboutSection()
 
     if (editorPick) {
-        val opts = listOf("לשאול בכל פעם") + editors.map { appLabel(ctx, it) }
+        val opts = listOf("העורך המובנה (מומלץ)") + editors.map { appLabel(ctx, it) }
         val cur = editors.indexOf(Prefs.gEditorPkg).let { if (it < 0) 0 else it + 1 }
         RadioDialog("עורך תמונות", opts, cur, { editorPick = false }) { i ->
             Prefs.gEditorPkg = if (i == 0) "" else editors[i - 1]; editorPick = false

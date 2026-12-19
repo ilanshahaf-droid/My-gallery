@@ -52,6 +52,7 @@ sealed class Screen {
     data class Search(val initial: String = "") : Screen() { val grid = LazyGridState() }
     data class Event(val key: Long) : Screen() { val grid = LazyGridState() }
     data object People : Screen()
+    data class Editor(val id: Long) : Screen()
     data class PersonView(val id: Long) : Screen() { val grid = LazyGridState() }
     data object Cleanup : Screen() { val grid = LazyGridState(); val grid2 = LazyGridState() }
 }
@@ -458,6 +459,7 @@ fun Root(act: MainActivity) {
         is Screen.Event -> EventScreen(act, top)
         Screen.Cleanup -> CleanupScreen(act, Screen.Cleanup)
         Screen.People -> PeopleScreen(act)
+        is Screen.Editor -> EditorScreen(act, top)
         is Screen.PersonView -> PersonScreen(act, top)
     }
 }
