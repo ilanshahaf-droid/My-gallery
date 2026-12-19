@@ -165,7 +165,7 @@ fun GalleryScreen(act: MainActivity) {
             val sel = items.filter { it.id in selected }
             SelectionBar(selected.size, sizeOf(ctx, sel), onClear = { selected = emptySet() },
                 onAll = { selected = items.map { it.id }.toSet() }) {
-                PhotoActions(act, sel, { selected = emptySet() }) { BarAction("☁️", "לענן") { cloudPick = true } }
+                PhotoActions(act, sel, { selected = emptySet() })
             }
         }
         if (act.partialAccess) {
@@ -261,6 +261,7 @@ fun AlbumsTab(act: MainActivity) {
     var settings by remember { mutableStateOf(false) }
     var sel by remember { mutableStateOf(setOf<String>()) }
     var addAlbum by remember { mutableStateOf<List<Long>?>(null) }
+    var albumsCloud by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Album?>(null) }
     var deleting by remember { mutableStateOf(false) }
     val ess = if (Prefs.aEssentialOn) Prefs.essentials else null
@@ -296,6 +297,7 @@ fun AlbumsTab(act: MainActivity) {
                 onAll = { sel = (albums.map { albumKey(it) } + if (Prefs.aShowFolders) buckets.map { folderKey(it.key) } else emptyList()).toSet() }) {
                 BarAction("📤", "שיתוף", selectedItems.isNotEmpty()) { shareMedia(ctx, selectedItems) }
                 QuickShareAction { pkg -> shareMedia(ctx, selectedItems, pkg) }
+                BarAction("☁️", "לענן", selectedItems.isNotEmpty()) { albumsCloud = true }
                 BarAction("📚", "איחוד לאלבום", selectedItems.isNotEmpty()) { addAlbum = selectedItems.map { it.id } }
                 val allPinned = sel.isNotEmpty() && sel.all { it in Prefs.pins }
                 BarAction("📌", if (allPinned) "ביטול הצמדה" else "הצמדה", sel.isNotEmpty()) {
@@ -378,6 +380,19 @@ fun AlbumsTab(act: MainActivity) {
             }
         }
     }
+    if (albumsCloud) CloudPickDialog(
+        onDismiss = { albumsCloud = false },
+        onCloud = { k -> albumsCloud = false; act.cloudQueue = selectedItems.map { File(it.data) }; sel = emptySet(); act.openCloud(k) },
+        onPhotos = {
+            albumsCloud = false
+            // every chosen album / folder becomes its own album in Google Photos
+            val jobs = sel.mapNotNull { k ->
+                albums.firstOrNull { albumKey(it) == k }?.let { a -> Triple(k, a.name, a.itemIds.mapNotNull { Repo.byId[it] }) }
+                    ?: buckets.firstOrNull { folderKey(it.key) == k }?.let { f -> Triple(k, f.title, f.items) }
+            }.filter { it.third.isNotEmpty() }
+            sel = emptySet(); act.uploadToGooglePhotos(jobs)
+        },
+    ) { pkg -> albumsCloud = false; shareMedia(ctx, selectedItems, pkg); sel = emptySet() }
     if (creating) NameDialog("אלבום חדש", ok = "יצירה", onDismiss = { creating = false }) { name ->
         Db.get(ctx).createAlbum(name); creating = false
         scope.launch { Repo.reloadAlbums(ctx) }

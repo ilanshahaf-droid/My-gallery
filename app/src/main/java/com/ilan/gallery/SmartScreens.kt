@@ -74,7 +74,10 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     val ctx = LocalContext.current
     var album by remember { mutableStateOf(false) }
     var memories by remember { mutableStateOf(false) }
+    var cloudPick by remember { mutableStateOf(false) }
+    var photosPick by remember { mutableStateOf<List<MediaItem>?>(null) }
     extra()
+    BarAction("☁️", "לענן") { cloudPick = true }
     BarAction("📚", "לאלבום") { album = true }
     BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
     QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
@@ -82,6 +85,12 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     BarAction("🗑️", "מחיקה") { act.trash(sel) { onClear() } }
     if (album) AddToAlbumDialog(sel.map { it.id }) { album = false; onClear() }
     if (memories) MemoriesDialog(act, sel) { memories = false; onClear() }
+    if (cloudPick) CloudPickDialog(
+        onDismiss = { cloudPick = false },
+        onCloud = { k -> cloudPick = false; act.cloudQueue = sel.map { java.io.File(it.data) }; onClear(); act.openCloud(k) },
+        onPhotos = { cloudPick = false; photosPick = sel },
+    ) { pkg -> cloudPick = false; shareMedia(ctx, sel, pkg); onClear() }
+    photosPick?.let { GPhotosTargetDialog(it) { photosPick = null; onClear() } }
 }
 
 /** Photos of each trip/event (keyed by photo id) → the place name, for searching by place */

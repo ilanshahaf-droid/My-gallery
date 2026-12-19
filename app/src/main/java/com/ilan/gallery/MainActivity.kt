@@ -143,17 +143,23 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Uploads an album or folder to Google Photos as an album with the same name */
-    fun uploadToGooglePhotos(key: String, title: String, items: List<MediaItem>) {
+    fun uploadToGooglePhotos(key: String, title: String, items: List<MediaItem>) = uploadToGooglePhotos(listOf(Triple(key, title, items)))
+
+    /** Several albums one after the other, each as its own album in Google Photos */
+    fun uploadToGooglePhotos(jobs: List<Triple<String, String, List<MediaItem>>>) {
         if (cloudBusy != null) { toast(this, "העלאה אחרת עדיין רצה"); return }
         lifecycleScope.launch {
             cloudBusy = "מתחבר לגוגל תמונות…"
             var tok = photosToken()
             if (tok == null) { cloudBusy = null; toast(this@MainActivity, "לא התקבל אישור מגוגל תמונות"); return@launch }
-            var result: String
+            var result = ""
+            for ((jn, job) in jobs.withIndex()) {
+            val (key, title, items) = job
+            val prefix = if (jobs.size > 1) "(${jn + 1}/${jobs.size}) " else ""
             try {
                 val run: suspend (String) -> Int = { t ->
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        GPhotos.sync(this@MainActivity, t, key, title, items) { i, n -> cloudBusy = "מעלה לגוגל תמונות $i מתוך $n · $title" }
+                        GPhotos.sync(this@MainActivity, t, key, title, items) { i, n -> cloudBusy = "${prefix}מעלה לגוגל תמונות $i מתוך $n · $title" }
                     }
                 }
                 val n = try { run(tok) } catch (e: GPhotos.Http) {
@@ -168,9 +174,13 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (e: GPhotos.Http) {
                 result = if (e.code == 403) "גוגל סירבה: צריך להפעיל את Photos Library API בפרויקט" else "ההעלאה נכשלה (${e.code})"
+                break
             } catch (e: Exception) {
                 result = "ההעלאה נעצרה: ${e.message?.take(60) ?: "אין חיבור"} · אפשר להמשיך מאותה נקודה"
+                break
             }
+            }
+            if (jobs.size > 1 && !result.startsWith("ההעלאה") && !result.startsWith("גוגל")) result = "${jobs.size} אלבומים עודכנו בגוגל תמונות"
             cloudBusy = null
             toast(this@MainActivity, result)
         }

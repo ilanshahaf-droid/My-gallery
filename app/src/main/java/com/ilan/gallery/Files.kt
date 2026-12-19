@@ -119,14 +119,14 @@ fun emojiFor(f: File): String {
     return when (e) { in imageExts -> "🖼️"; in videoExts -> "🎬"; else -> "📄" }
 }
 
-fun sortFiles(list: List<File>): List<File> {
-    val base: Comparator<File> = when (Prefs.fSort) {
+fun sortFiles(list: List<File>, sort: Int = Prefs.fSort, desc: Boolean = Prefs.fDesc): List<File> {
+    val base: Comparator<File> = when (sort) {
         1 -> compareBy<File> { it.lastModified() }
         2 -> compareBy<File> { if (it.isDirectory) 0L else it.length() }
         3 -> compareBy<File> { it.extension.lowercase() }.thenBy { it.name.lowercase() }
         else -> compareBy<File> { it.name.lowercase() }
     }
-    val dir = if (Prefs.fDesc) base.reversed() else base
+    val dir = if (desc) base.reversed() else base
     return if (Prefs.fFoldersFirst) list.sortedWith(compareBy<File> { !it.isDirectory }.then(dir)) else list.sortedWith(dir)
 }
 
@@ -367,9 +367,9 @@ fun FilesScreen(act: MainActivity) {
         recentMode -> recent
         else -> emptyList()
     }
-    val shown = remember(raw, act.filesType, Prefs.fSort, Prefs.fDesc, Prefs.fFoldersFirst, recentMode) {
+    val shown = remember(raw, act.filesType, Prefs.fSort, Prefs.fDesc, Prefs.fRecentSort, Prefs.fRecentDesc, Prefs.fFoldersFirst, recentMode) {
         val f = if (act.filesType == 0) raw else raw.filter { typeOf(it) == act.filesType }
-        if (recentMode) f else sortFiles(f)
+        if (recentMode) sortFiles(f, Prefs.fRecentSort, Prefs.fRecentDesc) else sortFiles(f)
     }
     val selFiles = shown.filter { it.absolutePath in selected }
 
@@ -461,14 +461,21 @@ fun FilesScreen(act: MainActivity) {
                 LazyRow(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     itemsIndexed(TypeFilters) { i, t -> FilterChip(selected = act.filesType == i, onClick = { act.filesType = i }, label = { Text(t) }) }
                 }
-                if (!recentMode) Box {
-                    TextButton(onClick = { sortMenu = true }) { Text("↕ " + listOf("שם", "תאריך", "גודל", "סוג")[Prefs.fSort]) }
+                Box {
+                    // recent files keep their own sort (newest first by default)
+                    val cur = if (recentMode) Prefs.fRecentSort else Prefs.fSort
+                    val desc = if (recentMode) Prefs.fRecentDesc else Prefs.fDesc
+                    TextButton(onClick = { sortMenu = true }) { Text("↕ " + listOf("שם", "תאריך", "גודל", "סוג")[cur]) }
                     DropdownMenu(sortMenu, { sortMenu = false }) {
                         listOf("שם", "תאריך", "גודל", "סוג").forEachIndexed { i, t ->
-                            DropdownMenuItem({ Text((if (Prefs.fSort == i) "✓ " else "") + t) }, { Prefs.fSort = i; sortMenu = false })
+                            DropdownMenuItem({ Text((if (cur == i) "✓ " else "") + t) }, {
+                                if (recentMode) Prefs.fRecentSort = i else Prefs.fSort = i; sortMenu = false
+                            })
                         }
                         HorizontalDivider()
-                        DropdownMenuItem({ Text(if (Prefs.fDesc) "✓ סדר יורד" else "סדר יורד") }, { Prefs.fDesc = !Prefs.fDesc; sortMenu = false })
+                        DropdownMenuItem({ Text(if (desc) "✓ סדר יורד" else "סדר יורד") }, {
+                            if (recentMode) Prefs.fRecentDesc = !Prefs.fRecentDesc else Prefs.fDesc = !Prefs.fDesc; sortMenu = false
+                        })
                     }
                 }
             }

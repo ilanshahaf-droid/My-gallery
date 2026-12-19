@@ -172,6 +172,8 @@ object Prefs {
     var aSort by PInt("a_sort", 0)             // 0 newest, 1 name, 2 size
     var aShowFolders by PBool("a_folders", true)
     var aShowPeople by PBool("a_people", true)
+    var fRecentSort by PInt("f_recent_sort", 1)
+    var fRecentDesc by PBool("f_recent_desc", true)
     var gpAuto by PBool("gp_auto", false)        // new albums go to Google Photos automatically
     var gpSince by PLong("gp_since", 0L)         // albums with a bigger id count as "new"
     var gpUpdate by PBool("gp_update", true)     // keep synced albums up to date
