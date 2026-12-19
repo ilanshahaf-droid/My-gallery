@@ -152,11 +152,65 @@ class FaceEmbedder(ctx: Context) : AutoCloseable {
 }
 
 object FaceIndexer {
-    private const val JOIN = 0.62f   // how alike two faces must be to count as the same person
+    private const val VERSION = 2       // 2 = faces aligned by the eyes + matching against several photos of each person
+    private const val TOP1 = 0.70f      // the closest photo of the person must be at least this alike
+    private const val TOPK = 0.62f      // …and the 3 closest, on average
+
+    /** ArcFace template: where the eyes sit in a 112×112 face picture */
+    private val EYE_L = floatArrayOf(38.29f, 51.70f)
+    private val EYE_R = floatArrayOf(73.53f, 51.50f)
+
+    /** Rotates and scales the face so the eyes sit at fixed points — the model is far more accurate this way */
+    private fun aligned(src: Bitmap, le: android.graphics.PointF, re: android.graphics.PointF): Bitmap {
+        val (a, b) = if (le.x <= re.x) le to re else re to le
+        val m = android.graphics.Matrix()
+        m.setPolyToPoly(floatArrayOf(a.x, a.y, b.x, b.y), 0, floatArrayOf(EYE_L[0], EYE_L[1], EYE_R[0], EYE_R[1]), 0, 2)
+        val out = Bitmap.createBitmap(112, 112, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(out).drawBitmap(src, m, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
+    /** Faces found with the old method are grouped again; names the user gave are moved to the new groups */
+    private fun upgrade(ctx: Context, db: SQLiteDatabase) {
+        val sp = ctx.getSharedPreferences("faces", Context.MODE_PRIVATE)
+        if (sp.getInt("v", 1) >= VERSION) return
+        db.execSQL("CREATE TABLE IF NOT EXISTS old_names(media_id INTEGER, cx REAL, cy REAL, name TEXT)")
+        db.execSQL("INSERT INTO old_names SELECT f.media_id, (f.l+f.r)/2, (f.t+f.b)/2, p.name FROM faces f JOIN persons p ON p.id = f.person WHERE p.name <> '' AND p.name IS NOT NULL")
+        db.delete("faces", null, null); db.delete("faces_done", null, null); db.delete("persons", null, null)
+        sp.edit().putInt("v", VERSION).commit()
+    }
+
+    /** Gives a new group the name its faces had before the upgrade (most of them must agree) */
+    private fun restoreNames(db: SQLiteDatabase) {
+        val old = ArrayList<Triple<Long, Pair<Float, Float>, String>>()
+        try {
+            db.rawQuery("SELECT media_id, cx, cy, name FROM old_names", null).use { c -> while (c.moveToNext()) old += Triple(c.getLong(0), c.getFloat(1) to c.getFloat(2), c.getString(3)) }
+        } catch (_: Exception) { return }
+        if (old.isEmpty()) return
+        val byMedia = old.groupBy { it.first }
+        val votes = HashMap<Long, HashMap<String, Int>>()
+        db.rawQuery("SELECT f.media_id, (f.l+f.r)/2, (f.t+f.b)/2, f.person FROM faces f JOIN persons p ON p.id = f.person WHERE p.name = '' OR p.name IS NULL", null).use { c ->
+            while (c.moveToNext()) {
+                val cands = byMedia[c.getLong(0)] ?: continue
+                val cx = c.getFloat(1); val cy = c.getFloat(2)
+                val hit = cands.firstOrNull { kotlin.math.abs(it.second.first - cx) < 0.06f && kotlin.math.abs(it.second.second - cy) < 0.06f } ?: continue
+                votes.getOrPut(c.getLong(3)) { HashMap() }.merge(hit.third, 1, Int::plus)
+            }
+        }
+        val taken = HashSet<String>()
+        for ((pid, v) in votes.entries.sortedByDescending { e -> e.value.values.sum() }) {
+            val (name, n) = v.maxByOrNull { it.value } ?: continue
+            if (n >= 2 && n * 2 > v.values.sum() && name !in taken) {
+                db.update("persons", ContentValues().apply { put("name", name) }, "id=?", arrayOf(pid.toString())); taken += name
+                db.delete("old_names", "name=?", arrayOf(name))
+            }
+        }
+    }
 
     /** Finds faces in photos with people, and groups them by person. Runs inside the background worker. */
     fun run(ctx: Context, stopped: () -> Boolean) {
         val db = Db.get(ctx).writableDatabase
+        upgrade(ctx, db)
         val guard = ctx.getSharedPreferences("guard", Context.MODE_PRIVATE)
         guard.getLong("face", 0L).takeIf { it != 0L }?.let { bad ->
             db.insertWithOnConflict("faces_done", null, ContentValues().apply { put("media_id", bad) }, SQLiteDatabase.CONFLICT_IGNORE)
@@ -164,46 +218,59 @@ object FaceIndexer {
         }
         val done = FacesDb.done(db)
         val analysis = Db.get(ctx).allAnalysis()
-        val todo = queryMedia(ctx).filter { !it.isVideo && !it.isScreenshot && it.id !in done && (analysis[it.id]?.let { a -> a.faces > 0 && a.bigFace >= 0.04f } == true) }
+        val todo = queryMedia(ctx).filter { !it.isVideo && !it.isScreenshot && it.id !in done && (analysis[it.id]?.let { a -> a.faces > 0 && a.bigFace >= 0.03f } == true) }
         if (todo.isEmpty()) return
-        val centroids = HashMap<Long, Pair<FloatArray, Int>>()
-        db.rawQuery("SELECT id, centroid, n FROM persons WHERE centroid IS NOT NULL", null).use { c ->
-            while (c.moveToNext()) centroids[c.getLong(0)] = FacesDb.fromBlob(c.getBlob(1)) to c.getInt(2)
+        // several example faces of every person (not one blurred average)
+        val members = HashMap<Long, ArrayList<FloatArray>>()
+        db.rawQuery("SELECT person, emb FROM faces WHERE person > 0 ORDER BY manual DESC, id DESC", null).use { c ->
+            while (c.moveToNext()) { val l = members.getOrPut(c.getLong(0)) { ArrayList() }; if (l.size < 40) l += FacesDb.fromBlob(c.getBlob(1)) }
         }
+        val hidden = HashSet<Long>()
+        db.rawQuery("SELECT id FROM persons WHERE hidden = 1", null).use { c -> while (c.moveToNext()) hidden += c.getLong(0) }
         val det = FaceDetection.getClient(FaceDetectorOptions.Builder()
-            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE).setMinFaceSize(0.06f).build())
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+            .setMinFaceSize(0.06f).build())
         val emb = FaceEmbedder(ctx)
         try {
             for (m in todo) {
-                if (stopped()) return
+                if (stopped()) break
                 guard.edit().putLong("face", m.id).commit()
                 try {
-                    val bmp = ctx.contentResolver.loadThumbnail(m.uri, Size(1024, 1024), null)
+                    val bmp = ctx.contentResolver.loadThumbnail(m.uri, Size(1280, 1280), null)
                     val faces = Tasks.await(det.process(InputImage.fromBitmap(bmp, 0)), 25, java.util.concurrent.TimeUnit.SECONDS)
                     val w = bmp.width.toFloat(); val h = bmp.height.toFloat()
+                    val usedHere = HashSet<Long>()     // one person can't appear twice in the same photo
                     for (f in faces) {
                         val box = f.boundingBox
-                        if (box.width() < 48) continue
+                        if (box.width() < 64) continue                                   // too small to tell people apart
+                        if (kotlin.math.abs(f.headEulerAngleY) > 32f) continue           // face turned too far to the side
+                        val le = f.getLandmark(com.google.mlkit.vision.face.FaceLandmark.LEFT_EYE)?.position ?: continue
+                        val re = f.getLandmark(com.google.mlkit.vision.face.FaceLandmark.RIGHT_EYE)?.position ?: continue
+                        val face = aligned(bmp, le, re)
+                        val v = emb.embed(face); face.recycle()
+                        // closest person by their own example photos
+                        var best = -1L; var bestScore = 0f
+                        for ((pid, ex) in members) {
+                            if (pid in usedHere) continue
+                            val sims = ex.map { FaceEmbedder.cos(v, it) }.sortedDescending()
+                            val top1 = sims[0]
+                            if (top1 < TOP1) continue
+                            val k = sims.take(3)
+                            val avg = k.sum() / k.size
+                            if (ex.size >= 3 && avg < TOPK) continue
+                            val score = top1 + avg
+                            if (score > bestScore) { bestScore = score; best = pid }
+                        }
+                        val person = if (best >= 0) best else {
+                            db.insert("persons", null, ContentValues().apply { put("name", ""); put("n", 0) })
+                        }
+                        usedHere += person
+                        val ex = members.getOrPut(person) { ArrayList() }
+                        if (ex.size < 40) ex += v
                         val pad = (box.width() * 0.12f).toInt()
                         val r = Rect((box.left - pad).coerceAtLeast(0), (box.top - pad).coerceAtLeast(0),
                             (box.right + pad).coerceAtMost(bmp.width), (box.bottom + pad).coerceAtMost(bmp.height))
-                        if (r.width() < 32 || r.height() < 32) continue
-                        val crop = Bitmap.createBitmap(bmp, r.left, r.top, r.width(), r.height())
-                        val v = emb.embed(crop); crop.recycle()
-                        // best matching person
-                        var best = -1L; var bestSim = 0f
-                        for ((pid, cn) in centroids) { val s = FaceEmbedder.cos(v, cn.first); if (s > bestSim) { bestSim = s; best = pid } }
-                        val person = if (best >= 0 && bestSim >= JOIN) {
-                            val (c, n) = centroids[best]!!
-                            val nc = FaceEmbedder.normalize(FloatArray(c.size) { (c[it] * n + v[it]) / (n + 1) })
-                            centroids[best] = nc to (n + 1)
-                            db.update("persons", ContentValues().apply { put("centroid", FacesDb.toBlob(nc)); put("n", n + 1) }, "id=?", arrayOf(best.toString()))
-                            best
-                        } else {
-                            val id = db.insert("persons", null, ContentValues().apply { put("name", ""); put("centroid", FacesDb.toBlob(v)); put("n", 1) })
-                            centroids[id] = v to 1
-                            id
-                        }
                         db.insert("faces", null, ContentValues().apply {
                             put("media_id", m.id); put("l", r.left / w); put("t", r.top / h); put("r", r.right / w); put("b", r.bottom / h)
                             put("emb", FacesDb.toBlob(v)); put("person", person)
@@ -215,6 +282,7 @@ object FaceIndexer {
                 db.insertWithOnConflict("faces_done", null, ContentValues().apply { put("media_id", m.id) }, SQLiteDatabase.CONFLICT_IGNORE)
             }
         } finally { det.close(); emb.close() }
+        restoreNames(db)
     }
 }
 
