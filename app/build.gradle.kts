@@ -12,8 +12,8 @@ android {
         applicationId = "com.ilan.gallery"
         minSdk = 30
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 5
+        versionName = "1.4.0"
         // phones only (arm64) — keeps the APK small
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -56,4 +56,6 @@ dependencies {
     // Google sign-in for Drive (direct connection)
     implementation("com.google.android.gms:play-services-auth:21.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
+    // Microsoft sign-in page for OneDrive opens in a Custom Tab
+    implementation("androidx.browser:browser:1.8.0")
 }

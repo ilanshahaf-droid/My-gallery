@@ -134,6 +134,7 @@ fun GalleryScreen(act: MainActivity) {
     var addAlbum by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var filtering by remember { mutableStateOf(false) }
+    var cloudPick by remember { mutableStateOf(false) }
     BackHandler(selected.isNotEmpty()) { selected = emptySet() }
     BackHandler(selected.isEmpty() && (act.cat != Cat.ALL || act.gFilter.active)) { act.cat = Cat.ALL; act.gFilter = GFilter() }
 
@@ -157,7 +158,7 @@ fun GalleryScreen(act: MainActivity) {
                 BarAction("📚", "לאלבום") { addAlbum = true }
                 BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
                 QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
-                BarAction("🔺", "ל-Drive") { act.driveQueue = sel.map { File(it.data) }; selected = emptySet(); act.openDrive() }
+                BarAction("☁️", "לענן") { cloudPick = true }
                 BarAction("🗑️", "מחיקה") { act.trash(sel) { selected = emptySet() } }
             }
         }
@@ -195,6 +196,10 @@ fun GalleryScreen(act: MainActivity) {
         MediaGrid(items, act.galleryGrid, selected, { selected = it }, { i -> act.go(Screen.Viewer(items.map { it.id }, i)) }, empty = empty)
     }
     if (addAlbum) AddToAlbumDialog(selected) { addAlbum = false; selected = emptySet() }
+    if (cloudPick) CloudPickDialog(
+        onDismiss = { cloudPick = false },
+        onCloud = { k -> cloudPick = false; act.cloudQueue = items.filter { it.id in selected }.map { File(it.data) }; selected = emptySet(); act.openCloud(k) },
+    ) { pkg -> cloudPick = false; shareMedia(ctx, items.filter { it.id in selected }, pkg); selected = emptySet() }
     if (settings) GallerySettings { settings = false }
     if (filtering) FilterDialog(act.gFilter, onDismiss = { filtering = false }) {
         act.gFilter = it; selected = emptySet(); scope.launch { act.galleryGrid.scrollToItem(0) }
@@ -515,9 +520,8 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                         if (!cur.isVideo) DropdownMenuItem({ Text("הגדרה בתור… (רקע / איש קשר)") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_ATTACH_DATA) })
                         DropdownMenuItem({ Text("פתיחה באמצעות…") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_VIEW) })
                         DropdownMenuItem({ Text("הצגה בתיקייה (קבצים)") }, { menu = false; act.openInFiles(File(cur.data).parentFile) })
-                        DropdownMenuItem({ Text("העלאה ל-Google Drive") }, { menu = false; act.driveQueue = listOf(File(cur.data)); act.openDrive() })
-                        CloudApps.filter { it.pkg != "com.google.android.apps.docs" && isInstalled(ctx, it.pkg) }.forEach { c ->
-                            DropdownMenuItem({ Text("שמירה ב-${c.name}") }, { menu = false; shareMedia(ctx, listOf(cur), c.pkg) })
+                        CloudKind.entries.forEach { k ->
+                            DropdownMenuItem({ Text("העלאה ל-${k.title}") }, { menu = false; act.cloudQueue = listOf(File(cur.data)); act.openCloud(k) })
                         }
                     }
                 }

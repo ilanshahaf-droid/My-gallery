@@ -184,6 +184,11 @@ object Prefs {
     var driveConnected by PBool("drive_connected", false)
     var driveEmail by PStr("drive_email", "")
     var driveFree by PStr("drive_free", "")
+    // OneDrive (direct connection) — this app only
+    var odConnected by PBool("od_connected", false)
+    var odEmail by PStr("od_email", "")
+    var odFree by PStr("od_free", "")
+    var odRefresh by PStr("od_refresh", "")
 
     val essentials: Set<String> get() = aEssential.split('\n').filter { it.isNotBlank() }.toSet()
 }
@@ -469,13 +474,14 @@ private fun EssentialsDialog(onDismiss: () -> Unit) {
 fun FilesSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'הקבצים שלי'", onDismiss) {
     val ctx = LocalContext.current
     var homeEdit by remember { mutableStateOf(false) }
-    SetSection("חשבונות בענן", footer = "Google Drive מחובר ישירות: דפדוף, צפייה, הורדה, העלאה ומחיקה מתוך הגלריה.") {
+    SetSection("חשבונות בענן", footer = "Google Drive ו-OneDrive מחוברים ישירות: דפדוף, צפייה, הורדה, העלאה ומחיקה מתוך הגלריה.") {
         val act = ctx as? MainActivity
-        SetLink("Google Drive", if (Prefs.driveConnected) Prefs.driveEmail.ifBlank { "מחובר" } else "לא מחובר · התחברות",
-            sub = if (Prefs.driveConnected) "נפתח בתוך הגלריה" else null, leading = "🔺") { onDismiss(); act?.openDrive() }
-        if (Prefs.driveConnected) SetLink("ניתוק Google Drive מהגלריה", sub = "לא משפיע על אפליקציות אחרות") { act?.disconnectDrive() }
-        val od = CloudApps.first { it.pkg == "com.microsoft.skydrive" }
-        SetLink(od.name, if (isInstalled(ctx, od.pkg)) "פתיחה באפליקציה" else "לא מותקנת · התקנה", leading = od.emoji, divider = false) { launchApp(ctx, od.pkg) }
+        CloudKind.entries.forEachIndexed { i, k ->
+            SetLink(k.title, if (k.connected) k.email.ifBlank { "מחובר" } else "לא מחובר · התחברות",
+                sub = if (k.connected) listOf("נפתח בתוך הגלריה", k.free.ifBlank { null }?.let { "פנוי $it" }).filterNotNull().joinToString(" · ") else null,
+                leading = k.emoji) { onDismiss(); act?.openCloud(k) }
+            if (k.connected) SetLink("ניתוק ${k.title} מהגלריה", sub = "לא משפיע על אפליקציות אחרות", divider = i < CloudKind.entries.lastIndex) { act?.disconnectCloud(k) }
+        }
     }
     SetSection("ניהול קבצים") {
         SetPick("מיון", listOf("שם", "תאריך", "גודל", "סוג"), Prefs.fSort) { Prefs.fSort = it }
@@ -501,7 +507,7 @@ fun FilesSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'הקבצ
             SetSwitch("קטגוריות", "תמונות, סרטונים, אודיו, מסמכים…", Prefs.fShowCats) { Prefs.fShowCats = it }
             SetSwitch("קבצים אחרונים", checked = Prefs.fShowRecent) { Prefs.fShowRecent = it }
             SetSwitch("אחסון", "זיכרון פנימי וכרטיס SD", Prefs.fShowStorage) { Prefs.fShowStorage = it }
-            SetSwitch("ענן", "OneDrive ו-Google Drive", Prefs.fShowCloud) { Prefs.fShowCloud = it }
+            SetSwitch("ענן", "Google Drive ו-OneDrive", Prefs.fShowCloud) { Prefs.fShowCloud = it }
             SetSwitch("גישה מהירה", "הורדות, מסמכים, וואטסאפ, הקלטות", Prefs.fShowQuick, divider = false) { Prefs.fShowQuick = it }
         }
     }

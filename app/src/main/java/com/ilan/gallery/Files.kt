@@ -465,7 +465,7 @@ fun FilesScreen(act: MainActivity) {
                                 StorageRow("📱", "אחסון פנימי", FileRepo.space(FileRepo.root)) { act.filesPath = listOf(FileRepo.root) }
                                 if (sd != null) StorageRow("💾", "כרטיס SD", FileRepo.space(sd)) { act.filesPath = listOf(sd) }
                             }
-                            if (Prefs.fShowCloud) CloudApps.forEach { c -> CloudRow(act, c, onImport = { act.importFromCloud(c.name) }) }
+                            if (Prefs.fShowCloud) CloudKind.entries.forEach { k -> CloudRow(act, k) }
                         }
                     }
                 }
@@ -524,7 +524,7 @@ fun FilesScreen(act: MainActivity) {
     if (settings) FilesSettings { settings = false }
     if (cloudPick) CloudPickDialog(
         onDismiss = { cloudPick = false },
-        onDrive = { cloudPick = false; act.driveQueue = selFiles; selected = emptySet(); act.openDrive() },
+        onCloud = { k -> cloudPick = false; act.cloudQueue = selFiles; selected = emptySet(); act.openCloud(k) },
     ) { pkg -> cloudPick = false; FileRepo.share(ctx, selFiles, pkg); selected = emptySet() }
     renaming?.let { f ->
         NameDialog("שינוי שם", f.name, onDismiss = { renaming = null }) { n ->
@@ -556,30 +556,30 @@ fun FilesScreen(act: MainActivity) {
 }
 
 @Composable
-fun CloudPickDialog(onDismiss: () -> Unit, onDrive: (() -> Unit)? = null, onPick: (String) -> Unit) {
+fun CloudPickDialog(onDismiss: () -> Unit, onCloud: (CloudKind) -> Unit, onPick: (String) -> Unit) {
     val ctx = LocalContext.current
-    val apps = CloudApps.filter { isInstalled(ctx, it.pkg) && !(onDrive != null && it.pkg == "com.google.android.apps.docs") }
+    val others = QuickTargets.drop(1).filter { t -> isInstalled(ctx, t.second) && CloudKind.entries.none { it.appPkg == t.second } }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("שמירה בענן") },
         text = {
             Column {
-                if (onDrive != null) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onDrive() }.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("🔺", fontSize = 24.sp); Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text("Google Drive", fontSize = 16.sp)
-                        Text("בתוך הגלריה — בוחרים תיקייה ומעלים", fontSize = 12.sp, color = Muted)
-                    }
-                }
-                if (apps.isEmpty() && onDrive == null) Text("OneDrive ו-Google Drive לא מותקנות בטלפון.", color = Muted)
-                apps.forEach { c ->
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(c.pkg) }.padding(12.dp),
+                CloudKind.entries.forEach { k ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onCloud(k) }.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(c.emoji, fontSize = 24.sp); Spacer(Modifier.width(12.dp)); Text(c.name, fontSize = 16.sp)
+                        Text(k.emoji, fontSize = 24.sp); Spacer(Modifier.width(12.dp))
+                        Column {
+                            Text(k.title, fontSize = 16.sp)
+                            Text(if (k.connected) "בתוך הגלריה — בוחרים תיקייה ומעלים" else "התחברות ואז העלאה", fontSize = 12.sp, color = Muted)
+                        }
                     }
                 }
-                Text("הקבצים נשלחים לאפליקציה, ושם בוחרים לאיזו תיקייה לשמור.", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(top = 8.dp))
+                others.forEach { (name, pkg) ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(pkg) }.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("📤", fontSize = 24.sp); Spacer(Modifier.width(12.dp)); Text("שליחה ב$name", fontSize = 16.sp)
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
@@ -691,28 +691,19 @@ private fun StorageRow(emoji: String, title: String, space: FileRepo.Space?, onC
     }
 }
 
-/** Cloud row. Google Drive opens inside the gallery (direct connection); OneDrive opens its own app */
+/** Cloud row: Google Drive and OneDrive open inside the gallery (direct connection) */
 @Composable
-private fun CloudRow(act: MainActivity, c: CloudApp, onImport: () -> Unit) {
-    val ctx = LocalContext.current
-    val inst = remember { isInstalled(ctx, c.pkg) }
-    val isDrive = c.pkg == "com.google.android.apps.docs"
-    val sub = when {
-        isDrive && Prefs.driveConnected -> listOf(Prefs.driveEmail, Prefs.driveFree.ifBlank { null }?.let { "פנוי $it" }).filter { !it.isNullOrBlank() }.joinToString(" · ").ifBlank { "מחובר" }
-        isDrive -> "התחברות לגישה מתוך הגלריה"
-        inst -> "פתיחה באפליקציה"
-        else -> "לא מותקנת · התקנה"
-    }
-    Row(Modifier.fillMaxWidth().clickable { if (isDrive) act.openDrive() else launchApp(ctx, c.pkg) }
-        .padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+private fun CloudRow(act: MainActivity, k: CloudKind) {
+    val sub = if (k.connected) listOf(k.email, k.free.ifBlank { null }?.let { "פנוי $it" }).filter { !it.isNullOrBlank() }.joinToString(" · ").ifBlank { "מחובר" }
+        else "התחברות לגישה מתוך הגלריה"
+    Row(Modifier.fillMaxWidth().clickable { act.openCloud(k) }.padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(c.emoji, fontSize = 26.sp)
+        Text(k.emoji, fontSize = 26.sp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(c.name, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            Text(sub, color = if (inst || isDrive) MaterialTheme.colorScheme.primary else Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(k.title, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            Text(sub, color = MaterialTheme.colorScheme.primary, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (!isDrive && inst) TextButton(onClick = onImport) { Text("⬇ הורדה") }
     }
 }
 
