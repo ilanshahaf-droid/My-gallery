@@ -71,6 +71,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -124,6 +126,19 @@ enum class CloudKind(val title: String, val emoji: String, val appPkg: String) {
     var free: String
         get() = if (this == GDRIVE) Prefs.driveFree else Prefs.odFree
         set(v) { if (this == GDRIVE) Prefs.driveFree = v else Prefs.odFree = v }
+}
+
+/** The service's own app icon, read from the app installed on the phone (falls back to an emoji) */
+@Composable
+fun CloudIcon(k: CloudKind, size: androidx.compose.ui.unit.Dp) {
+    val ctx = LocalContext.current
+    val bmp = remember(k) {
+        try {
+            ctx.packageManager.getApplicationIcon(k.appPkg).toBitmap(192, 192).asImageBitmap()
+        } catch (_: Exception) { null }
+    }
+    if (bmp != null) androidx.compose.foundation.Image(bmp, k.title, Modifier.size(size))
+    else Text(k.emoji, fontSize = (size.value * 0.8f).sp)
 }
 
 fun authImage(ctx: Context, req: Pair<String, Map<String, String>>?): ImageRequest? {
@@ -244,12 +259,14 @@ object GraphApi : CloudApi {
     }
 
     override fun about(token: String): About {
-        val d = json(conn("$G/me/drive?\$select=quota,owner", token))
-        val me = try { json(conn("$G/me?\$select=userPrincipalName,mail,displayName", token)) } catch (e: AuthError) { throw e } catch (_: Exception) { JSONObject() }
+        fun JSONObject.str(k: String) = if (isNull(k)) "" else optString(k)
+        val d = try { json(conn("$G/me/drive", token)) } catch (e: AuthError) { throw e } catch (_: Exception) { JSONObject() }
+        val me = try { json(conn("$G/me", token)) } catch (e: AuthError) { throw e } catch (_: Exception) { JSONObject() }
         val q = d.optJSONObject("quota")
+        val owner = d.optJSONObject("owner")?.optJSONObject("user")
         return About(
-            me.optString("mail").ifBlank { me.optString("userPrincipalName") },
-            me.optString("displayName").ifBlank { d.optJSONObject("owner")?.optJSONObject("user")?.optString("displayName") ?: "" },
+            me.str("mail").ifBlank { me.str("userPrincipalName") }.ifBlank { owner?.str("email") ?: "" },
+            me.str("displayName").ifBlank { owner?.str("displayName") ?: "" },
             q?.optLong("used") ?: 0L, q?.optLong("total") ?: 0L)
     }
 

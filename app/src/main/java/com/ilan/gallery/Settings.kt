@@ -246,12 +246,14 @@ fun SetSwitch(label: String, sub: String? = null, checked: Boolean, divider: Boo
 
 /** Title with the current value underneath in the accent colour (tap to change) */
 @Composable
-fun SetLink(label: String, value: String? = null, sub: String? = null, divider: Boolean = true, leading: String? = null, onClick: () -> Unit) {
+fun SetLink(label: String, value: String? = null, sub: String? = null, divider: Boolean = true, leading: String? = null,
+            leadingIcon: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (leading != null) { Text(leading, fontSize = 24.sp); Spacer(Modifier.width(14.dp)) }
+        if (leadingIcon != null) { leadingIcon(); Spacer(Modifier.width(14.dp)) }
+        else if (leading != null) { Text(leading, fontSize = 24.sp); Spacer(Modifier.width(14.dp)) }
         Column(Modifier.weight(1f)) {
             Text(label, fontSize = 16.sp)
             if (value != null) Text(value, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
@@ -479,7 +481,7 @@ fun FilesSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'הקבצ
         CloudKind.entries.forEachIndexed { i, k ->
             SetLink(k.title, if (k.connected) k.email.ifBlank { "מחובר" } else "לא מחובר · התחברות",
                 sub = if (k.connected) listOf("נפתח בתוך הגלריה", k.free.ifBlank { null }?.let { "פנוי $it" }).filterNotNull().joinToString(" · ") else null,
-                leading = k.emoji) { onDismiss(); act?.openCloud(k) }
+                leadingIcon = { CloudIcon(k, 30.dp) }) { onDismiss(); act?.openCloud(k) }
             if (k.connected) SetLink("ניתוק ${k.title} מהגלריה", sub = "לא משפיע על אפליקציות אחרות", divider = i < CloudKind.entries.lastIndex) { act?.disconnectCloud(k) }
         }
     }

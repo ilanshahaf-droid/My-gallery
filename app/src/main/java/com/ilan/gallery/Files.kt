@@ -338,6 +338,7 @@ fun FilesScreen(act: MainActivity) {
         recent = withContext(Dispatchers.IO) { FileRepo.recent(ctx) }
     }
     val quick = remember { FileRepo.quick() }
+    LaunchedEffect(Unit) { CloudKind.entries.filter { it.connected && it.email.isBlank() }.forEach { act.refreshAbout(it) } }
     val sd = remember(act.resumeTick) { FileRepo.sdCard(ctx) }
     val raw: List<File> = when {
         q.isNotEmpty() || kind != null -> results ?: emptyList()
@@ -567,7 +568,7 @@ fun CloudPickDialog(onDismiss: () -> Unit, onCloud: (CloudKind) -> Unit, onPick:
                 CloudKind.entries.forEach { k ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onCloud(k) }.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(k.emoji, fontSize = 24.sp); Spacer(Modifier.width(12.dp))
+                        CloudIcon(k, 30.dp); Spacer(Modifier.width(12.dp))
                         Column {
                             Text(k.title, fontSize = 16.sp)
                             Text(if (k.connected) "בתוך הגלריה — בוחרים תיקייה ומעלים" else "התחברות ואז העלאה", fontSize = 12.sp, color = Muted)
@@ -681,7 +682,7 @@ private fun StorageRow(emoji: String, title: String, space: FileRepo.Space?, onC
             }
         }
         if (space != null && space.total > 0) Column(horizontalAlignment = Alignment.End) {
-            Text("${fmtSize(ctx, space.used)} / ${fmtSize(ctx, space.total)}", fontSize = 12.sp, color = Muted)
+            Text("${fmtSize(ctx, space.used)} מתוך ${fmtSize(ctx, space.total)}", fontSize = 12.sp, color = Muted)
             Spacer(Modifier.height(4.dp))
             Box(Modifier.size(width = 110.dp, height = 8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(space.used.toFloat() / space.total).clip(RoundedCornerShape(4.dp))
@@ -698,7 +699,7 @@ private fun CloudRow(act: MainActivity, k: CloudKind) {
         else "התחברות לגישה מתוך הגלריה"
     Row(Modifier.fillMaxWidth().clickable { act.openCloud(k) }.padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(k.emoji, fontSize = 26.sp)
+        CloudIcon(k, 34.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(k.title, fontSize = 17.sp, fontWeight = FontWeight.Medium)
