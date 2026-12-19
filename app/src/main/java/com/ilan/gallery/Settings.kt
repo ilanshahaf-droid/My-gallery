@@ -352,7 +352,7 @@ private fun AboutSection(extra: @Composable () -> Unit = {}) {
         }
         SetLink("איפה המידע שלי?", sub = "המיון, האלבומים וההגדרות נשמרים בטלפון בלבד. שום תמונה לא נשלחת החוצה.", divider = false) {}
     }
-    SetSection(null) { SetLink("אודות 'הגלריה שלי'", "גרסה $version", divider = false) {} }
+    SetSection(null) { SetLink("אודות 'התמונות והקבצים שלי'", "גרסה $version", divider = false) {} }
 }
 
 // ───────────────────────── gallery ─────────────────────────

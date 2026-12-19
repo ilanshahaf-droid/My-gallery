@@ -38,7 +38,7 @@
 
     <application
         android:name=".GalleryApp"
-        android:label="הגלריה שלי"
+        android:label="תמונות וקבצים"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"

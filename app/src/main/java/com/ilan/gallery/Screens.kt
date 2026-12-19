@@ -145,7 +145,7 @@ fun GalleryScreen(act: MainActivity) {
 
     Column(Modifier.fillMaxSize()) {
         if (selected.isEmpty()) {
-            TopBar("הגלריה שלי", subtitle = if (items.size == media.size) "${fmtNum(media.size)} פריטים" else "${fmtNum(items.size)} מתוך ${fmtNum(media.size)}") {
+            TopBar("התמונות שלי", subtitle = if (items.size == media.size) "${fmtNum(media.size)} פריטים" else "${fmtNum(items.size)} מתוך ${fmtNum(media.size)}") {
                 TextButton(onClick = { filtering = true }) {
                     Text(if (act.gFilter.active) "סינון ●" else "סינון", color = if (act.gFilter.active) MaterialTheme.colorScheme.primary else Muted)
                 }

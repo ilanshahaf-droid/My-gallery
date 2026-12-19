@@ -433,7 +433,7 @@ fun PermissionScreen(onAsk: () -> Unit) {
     ) {
         Text("🖼️", fontSize = 64.sp)
         Spacer(Modifier.height(16.dp))
-        Text("הגלריה שלי", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Text("התמונות והקבצים שלי", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
             "כדי להציג ולסדר את התמונות והסרטונים צריך גישה אליהם.\nהמיון נעשה בטלפון בלבד, ושום תמונה לא נשלחת לשום מקום.",

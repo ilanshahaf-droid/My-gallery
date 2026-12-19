@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- "התמונות והקבצים שלי": a folder with a photo peeking out -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <!-- back card -->
-    <path android:fillColor="#66FFFFFF" android:pathData="M40,33h30a5,5 0,0 1,5 5v2h-35z" />
-    <!-- photo frame -->
-    <path android:fillColor="#FFFFFFFF" android:pathData="M36,41h36a5,5 0,0 1,5 5v24a5,5 0,0 1,-5 5h-36a5,5 0,0 1,-5 -5v-24a5,5 0,0 1,5 -5z" />
-    <!-- mountains -->
-    <path android:fillColor="#FF5B6FE8" android:pathData="M35,71l12,-14l8,9l6,-6l11,11z" />
-    <!-- sun -->
-    <path android:fillColor="#FFFFB020" android:pathData="M63,52m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+    <!-- folder back + tab -->
+    <path android:fillColor="#FFFFD36B"
+        android:pathData="M30,38h16l5,6h27a4,4 0,0 1,4 4v28a4,4 0,0 1,-4 4h-48a4,4 0,0 1,-4 -4v-34a4,4 0,0 1,4 -4z" />
+    <!-- photo -->
+    <group android:rotation="-7" android:pivotX="56" android:pivotY="47">
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M38,31h36a3,3 0,0 1,3 3v24a3,3 0,0 1,-3 3h-36a3,3 0,0 1,-3 -3v-24a3,3 0,0 1,3 -3z" />
+        <path android:fillColor="#FF5B6FE8" android:pathData="M38,58l10,-11l7,7l5,-5l14,9z" />
+        <path android:fillColor="#FFFFB020" android:pathData="M67,40m-4,0a4,4 0,1 1,8 0a4,4 0,1 1,-8 0" />
+    </group>
+    <!-- folder front -->
+    <path android:fillColor="#FFFFC23D"
+        android:pathData="M26,52h56v24a4,4 0,0 1,-4 4h-48a4,4 0,0 1,-4 -4z" />
 </vector>
