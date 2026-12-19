@@ -459,6 +459,7 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
                         quickTarget(ctx)?.let { t ->
                             DropdownMenuItem({ Text("שליחת כל האלבום ב${t.first}") }, { menu = false; shareMedia(ctx, items, t.second) })
                         }
+                        DropdownMenuItem({ Text("☁️ העלאה לגוגל תמונות") }, { menu = false; act.uploadToGooglePhotos("a:${album.id}", album.name, items) })
                         DropdownMenuItem({ Text("הגדרות תצוגה") }, { menu = false; settings = true })
                         DropdownMenuItem({ Text("מחיקת האלבום", color = Danger) }, { menu = false; deleting = true })
                     }
@@ -523,6 +524,7 @@ fun BucketScreen(act: MainActivity, s: Screen.Bucket) {
                     DropdownMenuItem({ Text("🙈 הסתרה מלשונית האלבומים") }, { menu = false; Prefs.hideFolders(listOf("b:${s.key}")); toast(ctx, "התיקייה הוסתרה · אפשר להחזיר בהגדרות"); act.back() })
                     DropdownMenuItem({ Text("פתיחה בקבצים") }, { menu = false; act.openInFiles(items.firstOrNull()?.let { File(it.data).parentFile }) })
                     DropdownMenuItem({ Text("שיתוף כל התיקייה") }, { menu = false; shareMedia(ctx, items) })
+                    DropdownMenuItem({ Text("☁️ העלאה לגוגל תמונות") }, { menu = false; act.uploadToGooglePhotos("b:${s.key}", s.name, items) })
                     DropdownMenuItem({ Text("הגדרות תצוגה") }, { menu = false; settings = true })
                 }
             }

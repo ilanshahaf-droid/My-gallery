@@ -14,6 +14,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -128,10 +133,49 @@ class MainActivity : ComponentActivity() {
     suspend fun cloudToken(k: CloudKind, interactive: Boolean = true, forceRefresh: Boolean = false): String? =
         if (k == CloudKind.GDRIVE) googleTokenFor(interactive, forceRefresh) else msToken(interactive, forceRefresh)
 
-    private suspend fun googleTokenFor(interactive: Boolean, forceRefresh: Boolean): String? {
-        if (!forceRefresh) googleToken?.let { return it }
+    private var photosTok: String? = null
+
+    /** Token for uploading to Google Photos (asks permission the first time) */
+    suspend fun photosToken(forceRefresh: Boolean = false): String? {
+        if (!forceRefresh) photosTok?.let { return it }
+        photosTok = googleTokenFor(true, true, PHOTOS_SCOPE)
+        return photosTok
+    }
+
+    /** Uploads an album or folder to Google Photos as an album with the same name */
+    fun uploadToGooglePhotos(key: String, title: String, items: List<MediaItem>) {
+        if (cloudBusy != null) { toast(this, "העלאה אחרת עדיין רצה"); return }
+        lifecycleScope.launch {
+            cloudBusy = "מתחבר לגוגל תמונות…"
+            var tok = photosToken()
+            if (tok == null) { cloudBusy = null; toast(this@MainActivity, "לא התקבל אישור מגוגל תמונות"); return@launch }
+            var result: String
+            try {
+                val run: suspend (String) -> Int = { t ->
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        GPhotos.sync(this@MainActivity, t, key, title, items) { i, n -> cloudBusy = "מעלה לגוגל תמונות $i מתוך $n · $title" }
+                    }
+                }
+                val n = try { run(tok) } catch (e: GPhotos.Http) {
+                    if (e.code != 401) throw e
+                    tok = photosToken(true) ?: throw e
+                    run(tok!!)
+                }
+                result = if (n == 0) "הכל כבר נמצא באלבום \"$title\" בגוגל תמונות" else "הועלו $n פריטים לאלבום \"$title\" בגוגל תמונות"
+            } catch (e: GPhotos.Http) {
+                result = if (e.code == 403) "גוגל סירבה: צריך להפעיל את Photos Library API בפרויקט" else "ההעלאה נכשלה (${e.code})"
+            } catch (e: Exception) {
+                result = "ההעלאה נעצרה: ${e.message?.take(60) ?: "אין חיבור"} · אפשר להמשיך מאותה נקודה"
+            }
+            cloudBusy = null
+            toast(this@MainActivity, result)
+        }
+    }
+
+    private suspend fun googleTokenFor(interactive: Boolean, forceRefresh: Boolean, scope: String = DRIVE_SCOPE): String? {
+        if (!forceRefresh && scope == DRIVE_SCOPE) googleToken?.let { return it }
         val req = com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
-            .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(DRIVE_SCOPE))).build()
+            .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(scope))).build()
         val res = try {
             com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this@MainActivity).authorize(req).await()
         } catch (e: Exception) {
@@ -146,7 +190,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) { return null }
             wait.await()
         } else res.accessToken
-        if (token != null) { googleToken = token; CloudKind.GDRIVE.connected = true }
+        if (token != null && scope == DRIVE_SCOPE) { googleToken = token; CloudKind.GDRIVE.connected = true }
         return token
     }
 
@@ -449,7 +493,10 @@ class MainActivity : ComponentActivity() {
 fun Root(act: MainActivity) {
     if (!act.hasMedia) { PermissionScreen { act.requestMedia() }; return }
     BackHandler(enabled = act.stack.size > 1) { act.back() }
-    when (val top = act.stack.last()) {
+    val busy = act.cloudBusy
+    val top0 = act.stack.last()
+    Box(Modifier.fillMaxSize()) {
+    when (val top = top0) {
         Screen.Home -> HomeTabs(act)
         is Screen.Viewer -> ViewerScreen(act, top)
         is Screen.AlbumView -> AlbumScreen(act, top)
@@ -461,6 +508,15 @@ fun Root(act: MainActivity) {
         Screen.People -> PeopleScreen(act)
         is Screen.Editor -> EditorScreen(act, top)
         is Screen.PersonView -> PersonScreen(act, top)
+    }
+    // progress of long uploads, on every screen
+    if (busy != null && top0 !is Screen.Cloud) Column(
+        Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 84.dp)
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.inverseSurface).padding(12.dp)
+    ) {
+        Text(busy, fontSize = 13.sp, color = MaterialTheme.colorScheme.inverseOnSurface, maxLines = 1)
+        androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+    }
     }
 }
 
