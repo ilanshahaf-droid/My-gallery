@@ -157,6 +157,7 @@ fun GalleryScreen(act: MainActivity) {
                 BarAction("📚", "לאלבום") { addAlbum = true }
                 BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
                 QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
+                BarAction("🔺", "ל-Drive") { act.driveQueue = sel.map { File(it.data) }; selected = emptySet(); act.openDrive() }
                 BarAction("🗑️", "מחיקה") { act.trash(sel) { selected = emptySet() } }
             }
         }
@@ -514,7 +515,8 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                         if (!cur.isVideo) DropdownMenuItem({ Text("הגדרה בתור… (רקע / איש קשר)") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_ATTACH_DATA) })
                         DropdownMenuItem({ Text("פתיחה באמצעות…") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_VIEW) })
                         DropdownMenuItem({ Text("הצגה בתיקייה (קבצים)") }, { menu = false; act.openInFiles(File(cur.data).parentFile) })
-                        CloudApps.filter { isInstalled(ctx, it.pkg) }.forEach { c ->
+                        DropdownMenuItem({ Text("העלאה ל-Google Drive") }, { menu = false; act.driveQueue = listOf(File(cur.data)); act.openDrive() })
+                        CloudApps.filter { it.pkg != "com.google.android.apps.docs" && isInstalled(ctx, it.pkg) }.forEach { c ->
                             DropdownMenuItem({ Text("שמירה ב-${c.name}") }, { menu = false; shareMedia(ctx, listOf(cur), c.pkg) })
                         }
                     }

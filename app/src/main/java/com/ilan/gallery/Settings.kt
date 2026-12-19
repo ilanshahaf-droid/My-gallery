@@ -180,6 +180,10 @@ object Prefs {
     var fShowStorage by PBool("f_home_storage", true)
     var fShowQuick by PBool("f_home_quick", true)
     var fShowCloud by PBool("f_home_cloud", true)
+    // Google Drive (direct connection) — this app only
+    var driveConnected by PBool("drive_connected", false)
+    var driveEmail by PStr("drive_email", "")
+    var driveFree by PStr("drive_free", "")
 
     val essentials: Set<String> get() = aEssential.split('\n').filter { it.isNotBlank() }.toSet()
 }
@@ -465,11 +469,13 @@ private fun EssentialsDialog(onDismiss: () -> Unit) {
 fun FilesSettings(onDismiss: () -> Unit) = SettingsSheet("הגדרות 'הקבצים שלי'", onDismiss) {
     val ctx = LocalContext.current
     var homeEdit by remember { mutableStateOf(false) }
-    SetSection("חשבונות בענן", footer = "האפליקציות נפתחות בממשק שלהן. מכאן אפשר גם להוריד מהן קבצים לטלפון או לשלוח אליהן.") {
-        CloudApps.forEachIndexed { i, c ->
-            val inst = isInstalled(ctx, c.pkg)
-            SetLink(c.name, if (inst) "פתיחה באפליקציה" else "לא מותקנת · התקנה", leading = c.emoji, divider = i < CloudApps.lastIndex) { launchApp(ctx, c.pkg) }
-        }
+    SetSection("חשבונות בענן", footer = "Google Drive מחובר ישירות: דפדוף, צפייה, הורדה, העלאה ומחיקה מתוך הגלריה.") {
+        val act = ctx as? MainActivity
+        SetLink("Google Drive", if (Prefs.driveConnected) Prefs.driveEmail.ifBlank { "מחובר" } else "לא מחובר · התחברות",
+            sub = if (Prefs.driveConnected) "נפתח בתוך הגלריה" else null, leading = "🔺") { onDismiss(); act?.openDrive() }
+        if (Prefs.driveConnected) SetLink("ניתוק Google Drive מהגלריה", sub = "לא משפיע על אפליקציות אחרות") { act?.disconnectDrive() }
+        val od = CloudApps.first { it.pkg == "com.microsoft.skydrive" }
+        SetLink(od.name, if (isInstalled(ctx, od.pkg)) "פתיחה באפליקציה" else "לא מותקנת · התקנה", leading = od.emoji, divider = false) { launchApp(ctx, od.pkg) }
     }
     SetSection("ניהול קבצים") {
         SetPick("מיון", listOf("שם", "תאריך", "גודל", "סוג"), Prefs.fSort) { Prefs.fSort = it }

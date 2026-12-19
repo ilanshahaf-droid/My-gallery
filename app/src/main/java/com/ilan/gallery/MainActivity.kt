@@ -47,6 +47,7 @@ sealed class Screen {
     data class Viewer(val ids: List<Long>, val start: Int) : Screen()
     data class AlbumView(val albumId: Long) : Screen() { val grid = LazyGridState() }
     data class Bucket(val key: String, val name: String) : Screen() { val grid = LazyGridState() }
+    data object Drive : Screen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -93,6 +94,140 @@ class MainActivity : ComponentActivity() {
             .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "he-IL")
             .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "איזה קובץ לחפש?")
         try { voiceLauncher.launch(i) } catch (e: Exception) { toast(this, "חיפוש קולי לא זמין") }
+    }
+
+    // ───────── Google Drive (direct connection) ─────────
+    var cachedDriveToken: String? = null
+    var driveQueue by mutableStateOf(listOf<File>())   // phone files waiting to be uploaded
+    var driveBusy by mutableStateOf<String?>(null)
+    var driveVersion by mutableIntStateOf(0)
+    private var authWait: kotlinx.coroutines.CompletableDeferred<String?>? = null
+    private val driveAuthLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val token = try {
+            com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(r.data).accessToken
+        } catch (e: Exception) { null }
+        authWait?.complete(token); authWait = null
+    }
+
+    /** Access token for Drive. First time: Google asks which account and for permission. */
+    suspend fun driveToken(interactive: Boolean = true, forceRefresh: Boolean = false): String? {
+        if (!forceRefresh) cachedDriveToken?.let { return it }
+        val req = com.google.android.gms.auth.api.identity.AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(com.google.android.gms.common.api.Scope(DRIVE_SCOPE))).build()
+        val res = try {
+            kotlinx.coroutines.tasks.await(com.google.android.gms.auth.api.identity.Identity.getAuthorizationClient(this).authorize(req))
+        } catch (e: Exception) {
+            toast(this, "לא ניתן להתחבר ל-Google: ${e.message?.take(80) ?: ""}"); return null
+        }
+        val token = if (res.hasResolution()) {
+            if (!interactive) return null
+            val wait = kotlinx.coroutines.CompletableDeferred<String?>()
+            authWait = wait
+            try {
+                driveAuthLauncher.launch(IntentSenderRequest.Builder(res.pendingIntent!!.intentSender).build())
+            } catch (e: Exception) { return null }
+            wait.await()
+        } else res.accessToken
+        if (token != null) { cachedDriveToken = token; Prefs.driveConnected = true }
+        return token
+    }
+
+    suspend fun refreshDriveAbout() {
+        val a = drive { t -> DriveApi.about(t) } ?: return
+        Prefs.driveEmail = a.email
+        Prefs.driveFree = if (a.limit > 0) android.text.format.Formatter.formatShortFileSize(this, a.limit - a.usage) else ""
+    }
+
+    fun openDrive() { go(Screen.Drive) }
+
+    /** Forgets the Drive connection in this app only (other apps stay signed in) */
+    fun disconnectDrive() {
+        cachedDriveToken = null; Prefs.driveConnected = false; Prefs.driveEmail = ""; Prefs.driveFree = ""
+        toast(this, "Google Drive נותק מהגלריה")
+    }
+
+    fun driveDownload(files: List<DriveFile>) {
+        val list = files.filter { !it.isFolder }
+        if (list.isEmpty()) { toast(this, "אפשר להוריד קבצים, לא תיקיות"); return }
+        lifecycleScope.launch {
+            driveBusy = "מוריד ${list.size} קבצים…"
+            val dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
+            val n = drive { t ->
+                var ok = 0
+                for (f in list) {
+                    val target = FileRepo.uniqueTarget(dir, DriveApi.fileName(f))
+                    try { DriveApi.download(t, f, target); FileRepo.scan(this, target.absolutePath); ok++ } catch (e: DriveApi.AuthError) { throw e } catch (_: Exception) { target.delete() }
+                }
+                ok
+            } ?: 0
+            driveBusy = null
+            toast(this@MainActivity, if (n == list.size) "נשמר בתיקיית ההורדות" else "הורדו $n מתוך ${list.size}")
+            filesVersion++
+        }
+    }
+
+    fun driveShare(files: List<DriveFile>) {
+        if (files.isEmpty()) return
+        lifecycleScope.launch {
+            driveBusy = "מכין לשיתוף…"
+            val dir = File(cacheDir, "drive").apply { mkdirs() }
+            val got = drive { t -> files.map { f -> File(dir, DriveApi.fileName(f)).also { DriveApi.download(t, f, it) } } }
+            driveBusy = null
+            if (got != null) FileRepo.share(this@MainActivity, got)
+        }
+    }
+
+    fun driveUploadFiles(files: List<File>, folder: String) {
+        val list = files.filter { it.isFile }
+        if (list.size < files.size) toast(this, "תיקיות לא מועלות — רק קבצים")
+        driveQueue = emptyList()
+        if (list.isEmpty()) return
+        lifecycleScope.launch {
+            var done = 0
+            val n = drive { t ->
+                for (f in list) {
+                    driveBusy = "מעלה ${done + 1} מתוך ${list.size}: ${f.name}"
+                    f.inputStream().use { DriveApi.upload(t, folder, f.name, FileRepo.mime(f).let { m -> if (m == "*/*") "application/octet-stream" else m }, f.length(), it) }
+                    done++
+                }
+                done
+            }
+            driveBusy = null
+            toast(this@MainActivity, if (n == list.size) "הועלה ל-Google Drive" else "הועלו $done מתוך ${list.size}")
+            driveVersion++
+        }
+    }
+
+    private var pickFolder: String = "root"
+    private val drivePicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        lifecycleScope.launch {
+            var done = 0
+            val n = drive { t ->
+                for (u in uris) {
+                    val (name, size0) = uriSize(this, u)
+                    driveBusy = "מעלה ${done + 1} מתוך ${uris.size}: $name"
+                    val mime = contentResolver.getType(u) ?: "application/octet-stream"
+                    if (size0 != null) {
+                        contentResolver.openInputStream(u)?.use { DriveApi.upload(t, pickFolder, name, mime, size0, it) }
+                    } else {   // size unknown: copy first
+                        val tmp = File(cacheDir, "up_$name")
+                        contentResolver.openInputStream(u)?.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+                        tmp.inputStream().use { DriveApi.upload(t, pickFolder, name, mime, tmp.length(), it) }
+                        tmp.delete()
+                    }
+                    done++
+                }
+                done
+            }
+            driveBusy = null
+            toast(this@MainActivity, if (n == uris.size) "הועלה ל-Google Drive" else "הועלו $done מתוך ${uris.size}")
+            driveVersion++
+        }
+    }
+    fun drivePickAndUpload(folder: String) {
+        pickFolder = folder
+        try { drivePicker.launch(arrayOf("*/*")) } catch (e: Exception) { toast(this, "לא ניתן לפתוח את בוחר הקבצים") }
     }
 
     /** Jump from a photo to its folder in the files tab */
@@ -209,6 +344,7 @@ fun Root(act: MainActivity) {
         is Screen.Viewer -> ViewerScreen(act, top)
         is Screen.AlbumView -> AlbumScreen(act, top)
         is Screen.Bucket -> BucketScreen(act, top)
+        Screen.Drive -> DriveScreen(act)
     }
 }
 

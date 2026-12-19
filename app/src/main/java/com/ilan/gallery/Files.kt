@@ -244,7 +244,7 @@ object FileRepo {
 
     fun scan(ctx: Context, vararg paths: String) = MediaScannerConnection.scanFile(ctx, arrayOf(*paths), null, null)
 
-    private fun uniqueTarget(dir: File, name: String): File {
+    fun uniqueTarget(dir: File, name: String): File {
         var t = File(dir, name)
         if (!t.exists()) return t
         val base = name.substringBeforeLast('.', name)
@@ -465,7 +465,7 @@ fun FilesScreen(act: MainActivity) {
                                 StorageRow("📱", "אחסון פנימי", FileRepo.space(FileRepo.root)) { act.filesPath = listOf(FileRepo.root) }
                                 if (sd != null) StorageRow("💾", "כרטיס SD", FileRepo.space(sd)) { act.filesPath = listOf(sd) }
                             }
-                            if (Prefs.fShowCloud) CloudApps.forEach { c -> CloudRow(c, onImport = { act.importFromCloud(c.name) }) }
+                            if (Prefs.fShowCloud) CloudApps.forEach { c -> CloudRow(act, c, onImport = { act.importFromCloud(c.name) }) }
                         }
                     }
                 }
@@ -522,7 +522,10 @@ fun FilesScreen(act: MainActivity) {
     }
 
     if (settings) FilesSettings { settings = false }
-    if (cloudPick) CloudPickDialog(onDismiss = { cloudPick = false }) { pkg -> cloudPick = false; FileRepo.share(ctx, selFiles, pkg); selected = emptySet() }
+    if (cloudPick) CloudPickDialog(
+        onDismiss = { cloudPick = false },
+        onDrive = { cloudPick = false; act.driveQueue = selFiles; selected = emptySet(); act.openDrive() },
+    ) { pkg -> cloudPick = false; FileRepo.share(ctx, selFiles, pkg); selected = emptySet() }
     renaming?.let { f ->
         NameDialog("שינוי שם", f.name, onDismiss = { renaming = null }) { n ->
             val target = File(f.parentFile, n)
@@ -553,15 +556,23 @@ fun FilesScreen(act: MainActivity) {
 }
 
 @Composable
-fun CloudPickDialog(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+fun CloudPickDialog(onDismiss: () -> Unit, onDrive: (() -> Unit)? = null, onPick: (String) -> Unit) {
     val ctx = LocalContext.current
-    val apps = CloudApps.filter { isInstalled(ctx, it.pkg) }
+    val apps = CloudApps.filter { isInstalled(ctx, it.pkg) && !(onDrive != null && it.pkg == "com.google.android.apps.docs") }
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("שמירה בענן") },
         text = {
             Column {
-                if (apps.isEmpty()) Text("OneDrive ו-Google Drive לא מותקנות בטלפון.", color = Muted)
+                if (onDrive != null) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onDrive() }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("🔺", fontSize = 24.sp); Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text("Google Drive", fontSize = 16.sp)
+                        Text("בתוך הגלריה — בוחרים תיקייה ומעלים", fontSize = 12.sp, color = Muted)
+                    }
+                }
+                if (apps.isEmpty() && onDrive == null) Text("OneDrive ו-Google Drive לא מותקנות בטלפון.", color = Muted)
                 apps.forEach { c ->
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onPick(c.pkg) }.padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -680,20 +691,28 @@ private fun StorageRow(emoji: String, title: String, space: FileRepo.Space?, onC
     }
 }
 
-/** Cloud app row: opens the app itself (its own look); ⬇ copies files from it into the phone */
+/** Cloud row. Google Drive opens inside the gallery (direct connection); OneDrive opens its own app */
 @Composable
-private fun CloudRow(c: CloudApp, onImport: () -> Unit) {
+private fun CloudRow(act: MainActivity, c: CloudApp, onImport: () -> Unit) {
     val ctx = LocalContext.current
     val inst = remember { isInstalled(ctx, c.pkg) }
-    Row(Modifier.fillMaxWidth().clickable { launchApp(ctx, c.pkg) }.padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+    val isDrive = c.pkg == "com.google.android.apps.docs"
+    val sub = when {
+        isDrive && Prefs.driveConnected -> listOf(Prefs.driveEmail, Prefs.driveFree.ifBlank { null }?.let { "פנוי $it" }).filter { !it.isNullOrBlank() }.joinToString(" · ").ifBlank { "מחובר" }
+        isDrive -> "התחברות לגישה מתוך הגלריה"
+        inst -> "פתיחה באפליקציה"
+        else -> "לא מותקנת · התקנה"
+    }
+    Row(Modifier.fillMaxWidth().clickable { if (isDrive) act.openDrive() else launchApp(ctx, c.pkg) }
+        .padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(c.emoji, fontSize = 26.sp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(c.name, fontSize = 17.sp, fontWeight = FontWeight.Medium)
-            Text(if (inst) "פתיחה באפליקציה" else "לא מותקנת · התקנה", color = if (inst) MaterialTheme.colorScheme.primary else Muted, fontSize = 14.sp)
+            Text(sub, color = if (inst || isDrive) MaterialTheme.colorScheme.primary else Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (inst) TextButton(onClick = onImport) { Text("⬇ הורדה") }
+        if (!isDrive && inst) TextButton(onClick = onImport) { Text("⬇ הורדה") }
     }
 }
 
