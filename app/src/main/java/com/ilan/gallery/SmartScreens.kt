@@ -76,6 +76,8 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     var memories by remember { mutableStateOf(false) }
     var cloudPick by remember { mutableStateOf(false) }
     var sederYom by remember { mutableStateOf(false) }
+    var lockAsk by remember { mutableStateOf(false) }
+    val favScope = rememberCoroutineScope()
     var photosPick by remember { mutableStateOf<List<MediaItem>?>(null) }
     extra()
     BarAction("☁️", "לענן") { cloudPick = true }
@@ -84,6 +86,11 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
     BarAction("💝", "לזכרונות") { memories = true }
     if (remember { SederYom.installed(ctx) }) BarAction("🗂️", "לסדר יום") { sederYom = true }
+    val allFav = sel.isNotEmpty() && sel.all { Favorites.isFav(it.id) }
+    BarAction(if (allFav) "🤍" else "❤️", if (allFav) "הסרה ממועדפים" else "מועדף") {
+        favScope.launch { val added = Favorites.toggle(ctx, sel.map { it.id }); toast(ctx, if (added) "נוסף למועדפים" else "הוסר מהמועדפים"); onClear() }
+    }
+    BarAction("🔒", "לנעולה") { lockAsk = true }
     BarAction("🗑️", "מחיקה") { act.trash(sel) { onClear() } }
     if (album) AddToAlbumDialog(sel.map { it.id }) { album = false; onClear() }
     if (memories) MemoriesDialog(act, sel) { memories = false; onClear() }
@@ -94,6 +101,8 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     ) { pkg -> cloudPick = false; shareMedia(ctx, sel, pkg); onClear() }
     photosPick?.let { GPhotosTargetDialog(it) { photosPick = null; onClear() } }
     if (sederYom) SederYomDialog(sel) { sederYom = false; onClear() }
+    if (lockAsk) ConfirmDialog("להעביר לתיקייה הנעולה?", "${sel.size} פריטים ייצאו מהגלריה ויישמרו רק בתוך גלריה+, ייפתחו רק בטביעת אצבע. אפשר להחזיר אותם בכל רגע.", "העברה",
+        onDismiss = { lockAsk = false }) { lockAsk = false; act.lockMedia(sel) { onClear() } }
 }
 
 /** Photos of each trip/event (keyed by photo id) → the place name, for searching by place */

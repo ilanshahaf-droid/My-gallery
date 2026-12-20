@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-path name="storage" path="." />
+    <files-path name="vault" path="vault/" />
     <cache-path name="share" path="share/" />
     <cache-path name="drive" path="drive/" />
     <!-- SD card and other volumes -->

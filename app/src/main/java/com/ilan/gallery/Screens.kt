@@ -157,6 +157,8 @@ fun GalleryScreen(act: MainActivity) {
                     IconButton(onClick = { gMenu = true }) { Icon(Icons.Filled.MoreVert, "עוד", tint = Muted) }
                     DropdownMenu(gMenu, { gMenu = false }) {
                         DropdownMenuItem({ Text("🧹 ניקוי הגלריה") }, { gMenu = false; act.go(Screen.Cleanup) })
+                        DropdownMenuItem({ Text("☁️ מה לא מגובה") }, { gMenu = false; act.go(Screen.Backup) })
+                        DropdownMenuItem({ Text("🔒 תיקייה נעולה") }, { gMenu = false; act.go(Screen.Vault) })
                         DropdownMenuItem({ Text("⚙️ הגדרות") }, { gMenu = false; settings = true })
                     }
                 }
@@ -288,6 +290,7 @@ fun AlbumsTab(act: MainActivity) {
     Column(Modifier.fillMaxSize()) {
         if (sel.isEmpty()) {
             TopBar("אלבומים") {
+                IconButton(onClick = { act.go(Screen.Vault) }) { Text("🔒", fontSize = 20.sp) }
                 TextButton(onClick = { creating = true }) { Text("＋ חדש") }
                 SettingsButton { settings = true }
             }
@@ -576,6 +579,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
     var menu by remember { mutableStateOf(false) }
     var photosOne by remember { mutableStateOf<MediaItem?>(null) }
     var sederOne by remember { mutableStateOf<MediaItem?>(null) }
+    val vScope = rememberCoroutineScope()
     var memDlg by remember { mutableStateOf(false) }
     LaunchedEffect(pager.currentPage) { zoomed = false }
     val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
@@ -609,6 +613,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                         }
                         DropdownMenuItem({ Text("העלאה לגוגל תמונות…") }, { menu = false; photosOne = cur })
                         if (!cur.isVideo && SederYom.installed(ctx)) DropdownMenuItem({ Text("🗂️ לסדר יום…") }, { menu = false; sederOne = cur })
+                        DropdownMenuItem({ Text("🔒 העברה לתיקייה הנעולה") }, { menu = false; act.lockMedia(listOf(cur)) })
                     }
                 }
                 photosOne?.let { GPhotosTargetDialog(listOf(it)) { photosOne = null } }
@@ -620,10 +625,13 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 ViewerAction("📤", "שיתוף") { shareMedia(ctx, listOf(cur)) }
-                if (!cur.isVideo) ViewerAction("✏️", "עריכה") {
-                    if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) act.go(Screen.Editor(cur.id))
+                ViewerAction("✏️", "עריכה") {
+                    if (cur.isVideo) act.go(Screen.VideoEdit(cur.id))
+                    else if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) act.go(Screen.Editor(cur.id))
                     else openMediaWith(ctx, cur, Intent.ACTION_EDIT)
                 }
+                val fav = Favorites.isFav(cur.id)
+                ViewerAction(if (fav) "❤️" else "🤍", "מועדף") { vScope.launch { Favorites.toggle(ctx, listOf(cur.id)) } }
                 quickTarget(ctx)?.let { t -> ViewerAction(if (t.second == "com.whatsapp") "🟢" else "⚡", t.first) { shareMedia(ctx, listOf(cur), t.second) } }
                 ViewerAction("📚", "לאלבום") { addAlbum = true }
                 // contextual: a screenshot can become a diary event, a document a PDF (סדר יום)

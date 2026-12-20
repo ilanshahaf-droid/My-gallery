@@ -855,6 +855,11 @@ private fun FileRow(
                     DropdownMenuItem({ Text("העברה") }, { menu = false; onMove(f) })
                     if (f.isDirectory) DropdownMenuItem({ Text("📌 הוספה לגישה מהירה") }, { menu = false; FileRepo.addQuick(f); toast(ctx, "נוסף לגישה מהירה") })
                     DropdownMenuItem({ Text("שינוי שם") }, { menu = false; onRename(f) })
+                    if (!f.isDirectory) DropdownMenuItem({ Text("🔒 לתיקייה הנעולה") }, {
+                        menu = false
+                        if (Vault.addFiles(ctx, listOf(f)) == 1) { toast(ctx, "\"${f.name}\" עבר לתיקייה הנעולה"); (ctx as? MainActivity)?.let { it.filesVersion++ } }
+                        else toast(ctx, "ההעברה נכשלה")
+                    })
                     DropdownMenuItem({ Text("מחיקה", color = Danger) }, { menu = false; onDelete(f) })
                 }
             }

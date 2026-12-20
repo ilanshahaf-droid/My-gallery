@@ -174,7 +174,8 @@ object Prefs {
     var aShowPeople by PBool("a_people", true)
     var fRecentSort by PInt("f_recent_sort", 1)
     var fRecentDesc by PBool("f_recent_desc", true)
-    var calNames by PBool("cal_names", true)          // trips named after diary events
+    var calNames by PBool("cal_names", true)
+    var favAlbum by PLong("fav_album", -1L)          // trips named after diary events
     var cleanupMonthly by PBool("cleanup_monthly", true)
     var gpAuto by PBool("gp_auto", false)        // new albums go to Google Photos automatically
     var gpSince by PLong("gp_since", 0L)         // albums with a bigger id count as "new"

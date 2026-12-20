@@ -61,6 +61,9 @@ sealed class Screen {
     data class PersonView(val id: Long) : Screen() { val grid = LazyGridState() }
     data object Cleanup : Screen() { val grid = LazyGridState(); val grid2 = LazyGridState() }
     data class Range(val start: Long, val end: Long, val title: String) : Screen() { val grid = LazyGridState() }
+    data object Vault : Screen()
+    data object Backup : Screen()
+    data class VideoEdit(val id: Long) : Screen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -343,6 +346,54 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Not-yet-backed-up photos → OneDrive's camera uploads folder */
+    fun backupToOneDrive(items: List<MediaItem>) {
+        if (cloudBusy != null) { toast(this, "העלאה אחרת עדיין רצה"); return }
+        lifecycleScope.launch {
+            var done = 0
+            cloudBusy = "מתחבר ל-OneDrive…"
+            cloud(CloudKind.ONEDRIVE) { t ->
+                val folder = Backup.cameraRollId(t)
+                for (m in items) {
+                    cloudBusy = "מגבה ל-OneDrive ${done + 1} מתוך ${items.size}"
+                    try {
+                        contentResolver.openInputStream(m.uri)!!.use { CloudKind.ONEDRIVE.api.upload(t, folder, m.name, m.mime.ifBlank { "image/jpeg" }, m.size, it) }
+                        Backup.markPaths(this@MainActivity, listOf(m.data)); done++
+                    } catch (e: AuthError) { throw e } catch (_: Exception) {}
+                }
+            }
+            cloudBusy = null; Backup.version++
+            toast(this@MainActivity, "גובו $done מתוך ${items.size} ל-OneDrive")
+        }
+    }
+
+    // ───────── locked folder ─────────
+    private var afterDelete: (() -> Unit)? = null
+    private val deleteLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == RESULT_OK) { afterDelete?.invoke(); reload() }
+        afterDelete = null
+    }
+
+    /** Copies the photos into the locked folder, then removes them from the gallery */
+    fun lockMedia(items: List<MediaItem>, after: () -> Unit = {}) {
+        lifecycleScope.launch {
+            cloudBusy = "מעביר לתיקייה הנעולה…"
+            val copied = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Vault.addMedia(this@MainActivity, items) }
+            cloudBusy = null
+            if (copied.isEmpty()) { toast(this@MainActivity, "ההעברה נכשלה"); return@launch }
+            // with "all files" access the originals are removed directly; otherwise Android asks once
+            val left = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                copied.filter { m -> try { contentResolver.delete(m.uri, null, null) <= 0 } catch (_: Exception) { true } }
+            }
+            Vault.version++
+            if (left.isEmpty()) { toast(this@MainActivity, "${copied.size} פריטים עברו לתיקייה הנעולה"); after(); reload() }
+            else try {
+                afterDelete = { toast(this@MainActivity, "${copied.size} פריטים עברו לתיקייה הנעולה"); after() }
+                deleteLauncher.launch(IntentSenderRequest.Builder(MediaStore.createDeleteRequest(contentResolver, left.map { it.uri }).intentSender).build())
+            } catch (_: Exception) { toast(this@MainActivity, "הועתק לתיקייה הנעולה, אבל המקור לא נמחק") }
+        }
+    }
+
     fun cloudUploadFiles(k: CloudKind, files: List<File>, folder: String) {
         val list = files.filter { it.isFile }
         if (list.size < files.size) toast(this, "תיקיות לא מועלות — רק קבצים")
@@ -354,6 +405,7 @@ class MainActivity : ComponentActivity() {
                 for (f in list) {
                     cloudBusy = "מעלה ${done + 1} מתוך ${list.size}: ${f.name}"
                     f.inputStream().use { k.api.upload(t, folder, f.name, FileRepo.mime(f).let { m -> if (m == "*/*") "application/octet-stream" else m }, f.length(), it) }
+                    Backup.markPaths(this@MainActivity, listOf(f.absolutePath))
                     done++
                 }
                 done
@@ -450,6 +502,15 @@ class MainActivity : ComponentActivity() {
         resumeTick++
         checkPerms()
         if (hasMedia) onMediaReady()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // the locked folder closes as soon as the app goes to the background
+        if (Vault.unlocked && !isChangingConfigurations) {
+            Vault.unlocked = false
+            if (stack.any { it is Screen.Vault }) stack = stack.takeWhile { it !is Screen.Vault }.ifEmpty { listOf(Screen.Home) }
+        }
     }
 
     override fun onDestroy() {
@@ -557,6 +618,9 @@ fun Root(act: MainActivity) {
         Screen.People -> PeopleScreen(act)
         is Screen.Editor -> EditorScreen(act, top)
         is Screen.Range -> RangeScreen(act, top)
+        Screen.Vault -> VaultScreen(act)
+        Screen.Backup -> BackupScreen(act)
+        is Screen.VideoEdit -> VideoEditScreen(act, top)
         is Screen.PersonView -> PersonScreen(act, top)
     }
     // progress of long uploads, on every screen
