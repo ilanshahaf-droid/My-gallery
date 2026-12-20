@@ -75,6 +75,7 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     var album by remember { mutableStateOf(false) }
     var memories by remember { mutableStateOf(false) }
     var cloudPick by remember { mutableStateOf(false) }
+    var sederYom by remember { mutableStateOf(false) }
     var photosPick by remember { mutableStateOf<List<MediaItem>?>(null) }
     extra()
     BarAction("☁️", "לענן") { cloudPick = true }
@@ -82,6 +83,7 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
     QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
     BarAction("💝", "לזכרונות") { memories = true }
+    if (remember { SederYom.installed(ctx) }) BarAction("🗂️", "לסדר יום") { sederYom = true }
     BarAction("🗑️", "מחיקה") { act.trash(sel) { onClear() } }
     if (album) AddToAlbumDialog(sel.map { it.id }) { album = false; onClear() }
     if (memories) MemoriesDialog(act, sel) { memories = false; onClear() }
@@ -91,6 +93,7 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
         onPhotos = { cloudPick = false; photosPick = sel },
     ) { pkg -> cloudPick = false; shareMedia(ctx, sel, pkg); onClear() }
     photosPick?.let { GPhotosTargetDialog(it) { photosPick = null; onClear() } }
+    if (sederYom) SederYomDialog(sel) { sederYom = false; onClear() }
 }
 
 /** Photos of each trip/event (keyed by photo id) → the place name, for searching by place */
@@ -178,6 +181,8 @@ fun SearchScreen(act: MainActivity, s: Screen.Search) {
 /** Row of trip/event cards for the albums tab */
 @Composable
 fun EventsRow(act: MainActivity, events: List<PhotoEvent>) {
+    val ctx = LocalContext.current
+    LaunchedEffect(events, Prefs.calNames) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CalNames.load(ctx, events) } }
     if (events.isEmpty()) return
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -206,6 +211,7 @@ fun EventScreen(act: MainActivity, s: Screen.Event) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val events = remember(Repo.media, Repo.analysis) { Events.build(Repo.media, Repo.analysis) }
+    LaunchedEffect(events) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CalNames.load(ctx, events) } }
     val e = events.find { it.key == s.key }
     if (e == null) { LaunchedEffect(Unit) { act.back() }; return }
     val items = remember(e, Prefs.gNewest) { if (Prefs.gNewest) e.items else e.items.asReversed() }
@@ -319,3 +325,25 @@ fun CleanupScreen(act: MainActivity, s: Screen.Cleanup) {
 
 @Composable
 private fun Hint2(t: String) = Text(t, color = Muted, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(32.dp))
+
+
+/** Photos taken between two moments — opened from a day or an event in סדר יום */
+@Composable
+fun RangeScreen(act: MainActivity, s: Screen.Range) {
+    val items = remember(Repo.media, s, Prefs.gNewest) {
+        Repo.media.filter { it.date in s.start until s.end }.let { if (Prefs.gNewest) it else it.asReversed() }
+    }
+    var selected by remember { mutableStateOf(setOf<Long>()) }
+    BackHandler(selected.isNotEmpty()) { selected = emptySet() }
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding()) {
+        if (selected.isEmpty()) TopBar(s.title.ifBlank { "תמונות" }, if (items.isEmpty()) "אין תמונות מהזמן הזה" else "${fmtNum(items.size)} פריטים · מהיומן", onBack = { act.back() })
+        else {
+            val sel = items.filter { it.id in selected }
+            SelectionBar(sel.size, null, onClear = { selected = emptySet() }, onAll = { selected = items.map { it.id }.toSet() }) {
+                PhotoActions(act, sel, { selected = emptySet() })
+            }
+        }
+        MediaGrid(items, s.grid, selected, { selected = it }, { i -> act.go(Screen.Viewer(items.map { it.id }, i)) },
+            empty = if (!Repo.loaded) "טוען…" else "לא צולמו תמונות בזמן הזה")
+    }
+}

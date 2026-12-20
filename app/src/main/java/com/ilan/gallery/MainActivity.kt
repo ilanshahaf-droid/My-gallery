@@ -60,6 +60,7 @@ sealed class Screen {
     data class Editor(val id: Long) : Screen()
     data class PersonView(val id: Long) : Screen() { val grid = LazyGridState() }
     data object Cleanup : Screen() { val grid = LazyGridState(); val grid2 = LazyGridState() }
+    data class Range(val start: Long, val end: Long, val title: String) : Screen() { val grid = LazyGridState() }
 }
 
 class MainActivity : ComponentActivity() {
@@ -263,6 +264,18 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         handleMsRedirect(intent)
         handleMemoriesRedirect(intent)
+        handleLink(intent)
+    }
+
+    /** Opened from סדר יום (photos of a day/event) or from the monthly clean-up notification */
+    private fun handleLink(i: android.content.Intent?) {
+        if (i == null) return
+        if (i.action == "com.ilan.gallery.SHOW_RANGE") {
+            val s = i.getLongExtra("start", 0L); val e = i.getLongExtra("end", 0L)
+            i.action = null
+            if (e > s) { tab = 0; stack = listOf(Screen.Home, Screen.Range(s, e, i.getStringExtra("title").orEmpty())) }
+        }
+        if (i.getStringExtra("open") == "cleanup") { i.removeExtra("open"); tab = 0; stack = listOf(Screen.Home, Screen.Cleanup) }
     }
 
     // ───────── "הזכרונות שלנו" sign-in with Google ─────────
@@ -420,6 +433,7 @@ class MainActivity : ComponentActivity() {
         Places.load(this)
         checkPerms()
         if (!hasMedia) requestMedia()
+        handleLink(intent)
         setContent {
             AppTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Root(this) }
@@ -464,7 +478,20 @@ class MainActivity : ComponentActivity() {
             if (done < total && done == sp.getInt("last_done", -1)) AnalyzeWorker.restart(this@MainActivity) else AnalyzeWorker.start(this@MainActivity)
             sp.edit().putInt("last_done", done).apply()
             GPhotosWorker.schedule(this@MainActivity, 10)
+            CleanupReminder.schedule(this@MainActivity)
+            askExtras()
         }
+    }
+
+    private val extrasPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { CalNames.names = emptyMap() }
+    /** Once: diary (names for trips) + notifications (monthly clean-up reminder) */
+    private fun askExtras() {
+        val sp = getSharedPreferences("guard", MODE_PRIVATE)
+        if (sp.getBoolean("asked_extras", false)) return
+        sp.edit().putBoolean("asked_extras", true).apply()
+        val need = listOfNotNull(Manifest.permission.READ_CALENDAR, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null)
+            .filter { !granted(it) }
+        if (need.isNotEmpty()) try { extrasPerm.launch(need.toTypedArray()) } catch (_: Exception) {}
     }
 
     fun reload(delayMs: Long = 0) {
@@ -529,6 +556,7 @@ fun Root(act: MainActivity) {
         Screen.Cleanup -> CleanupScreen(act, Screen.Cleanup)
         Screen.People -> PeopleScreen(act)
         is Screen.Editor -> EditorScreen(act, top)
+        is Screen.Range -> RangeScreen(act, top)
         is Screen.PersonView -> PersonScreen(act, top)
     }
     // progress of long uploads, on every screen

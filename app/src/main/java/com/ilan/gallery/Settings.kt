@@ -174,6 +174,8 @@ object Prefs {
     var aShowPeople by PBool("a_people", true)
     var fRecentSort by PInt("f_recent_sort", 1)
     var fRecentDesc by PBool("f_recent_desc", true)
+    var calNames by PBool("cal_names", true)          // trips named after diary events
+    var cleanupMonthly by PBool("cleanup_monthly", true)
     var gpAuto by PBool("gp_auto", false)        // new albums go to Google Photos automatically
     var gpSince by PLong("gp_since", 0L)         // albums with a bigger id count as "new"
     var gpUpdate by PBool("gp_update", true)     // keep synced albums up to date
@@ -452,7 +454,7 @@ fun GallerySettings(onDismiss: () -> Unit) {
                     }
                 }
             },
-            SetCat("🔗", "חיבורים", "הזכרונות שלנו · גוגל תמונות") {
+            SetCat("🔗", "חיבורים", "סדר יום · הזכרונות שלנו · גוגל תמונות") {
                 SetSection("חיבורים") {
                     SetLink("💝 הזכרונות שלנו", if (Prefs.memRefresh.isNotBlank()) Prefs.memEmail.ifBlank { "מחובר" } else "לא מחובר",
                         sub = if (Prefs.memRefresh.isNotBlank()) "לחיצה כדי להתנתק" else "מתחברים בפעם הראשונה ששולחים תמונות", divider = false) {
@@ -460,6 +462,7 @@ fun GallerySettings(onDismiss: () -> Unit) {
                     }
                 }
                 GPhotosSection()
+                SederYomSection()
             },
         ),
         listOf(
@@ -807,4 +810,29 @@ private fun HiddenFoldersDialog(onDismiss: () -> Unit) {
         confirmButton = { TextButton(onClick = { Prefs.aHidden = hidden.joinToString("\n"); onDismiss() }) { Text("שמירה") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("ביטול") } },
     )
+}
+
+
+@Composable
+fun SederYomSection() {
+    val ctx = LocalContext.current
+    val calPerm = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        Prefs.calNames = ok; CalNames.names = emptyMap()
+        if (!ok) toast(ctx, "בלי גישה ליומן הטיולים יקבלו שם לפי המקום")
+    }
+    val notifPerm = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) toast(ctx, "בלי הרשאת התראות התזכורת לא תופיע")
+    }
+    val installed = remember { SederYom.installed(ctx) }
+    SetSection("סדר יום", footer = "בבחירת תמונות: 🗂️ לסדר יום — אירוע מצילום מסך, תזכורת עם התמונה או סריקה ל-PDF. בסדר יום: 🖼️ ביום או באירוע פותח את התמונות מאותו זמן.") {
+        SetLink("אפליקציית סדר יום", if (installed) "מותקנת · מחוברת" else "לא מותקנת", divider = true) { if (installed) launchApp(ctx, SederYom.PKG) }
+        SetSwitch("שמות לטיולים ואירועים מהיומן", "למשל \"חופשה ביוון\" במקום \"טיול לכרתים\"", Prefs.calNames && CalNames.canRead(ctx)) {
+            if (it && !CalNames.canRead(ctx)) calPerm.launch(android.Manifest.permission.READ_CALENDAR) else { Prefs.calNames = it; CalNames.names = emptyMap() }
+        }
+        SetSwitch("תזכורת ניקוי חודשית", "התראה עם מספר הכפולות והמקום שאפשר לפנות; לחיצה פותחת את הניקוי", Prefs.cleanupMonthly, divider = false) {
+            Prefs.cleanupMonthly = it; CleanupReminder.schedule(ctx)
+            if (it && android.os.Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 }

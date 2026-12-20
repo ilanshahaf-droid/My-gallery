@@ -848,6 +848,8 @@ private fun FileRow(
                         DropdownMenuItem({ Text("פתיחה באמצעות…") }, { menu = false; FileRepo.open(ctx, f, chooser = true) })
                     }
                     DropdownMenuItem({ Text("שיתוף") }, { menu = false; FileRepo.share(ctx, listOf(f)) })
+                    if (!f.isDirectory && typeOf(f) == 5 && SederYom.installed(ctx))
+                        DropdownMenuItem({ Text("🎙️ תמלול בסדר יום") }, { menu = false; SederYom.transcribe(ctx, f) })
                     quickTarget(ctx)?.let { t -> DropdownMenuItem({ Text("שליחה ב${t.first}") }, { menu = false; FileRepo.share(ctx, listOf(f), t.second) }) }
                     DropdownMenuItem({ Text("העתקה") }, { menu = false; onCopy(f) })
                     DropdownMenuItem({ Text("העברה") }, { menu = false; onMove(f) })

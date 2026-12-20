@@ -230,6 +230,7 @@ object Places {
 }
 
 fun eventTitle(e: PhotoEvent): String {
+    CalNames.names[e.key]?.let { return it }   // named after the diary event most photos were taken in
     val place = Places.of(e.lat, e.lng)
     return when {
         place != null && e.isTrip -> "טיול ל$place"

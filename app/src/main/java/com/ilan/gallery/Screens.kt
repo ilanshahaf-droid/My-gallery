@@ -575,6 +575,7 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
     var addAlbum by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var photosOne by remember { mutableStateOf<MediaItem?>(null) }
+    var sederOne by remember { mutableStateOf<MediaItem?>(null) }
     var memDlg by remember { mutableStateOf(false) }
     LaunchedEffect(pager.currentPage) { zoomed = false }
     val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
@@ -607,9 +608,11 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                             DropdownMenuItem({ Text("העלאה ל-${k.title}") }, { menu = false; act.cloudQueue = listOf(File(cur.data)); act.openCloud(k) })
                         }
                         DropdownMenuItem({ Text("העלאה לגוגל תמונות…") }, { menu = false; photosOne = cur })
+                        if (!cur.isVideo && SederYom.installed(ctx)) DropdownMenuItem({ Text("🗂️ לסדר יום…") }, { menu = false; sederOne = cur })
                     }
                 }
                 photosOne?.let { GPhotosTargetDialog(listOf(it)) { photosOne = null } }
+                sederOne?.let { SederYomDialog(listOf(it)) { sederOne = null } }
             }
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).navigationBarsPadding()
@@ -623,6 +626,12 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                 }
                 quickTarget(ctx)?.let { t -> ViewerAction(if (t.second == "com.whatsapp") "🟢" else "⚡", t.first) { shareMedia(ctx, listOf(cur), t.second) } }
                 ViewerAction("📚", "לאלבום") { addAlbum = true }
+                // contextual: a screenshot can become a diary event, a document a PDF (סדר יום)
+                if (!cur.isVideo && remember { SederYom.installed(ctx) }) {
+                    val doc = Repo.analysis[cur.id]?.isDocument == true
+                    if (cur.isScreenshot) ViewerAction("📅", "ליומן") { SederYom.eventFrom(ctx, cur) }
+                    else if (doc) ViewerAction("📄", "ל-PDF") { SederYom.scan(ctx, listOf(cur)) }
+                }
                 ViewerAction("ℹ️", "פרטים") { info = true }
                 ViewerAction("🗑️", "מחיקה") { act.trash(listOf(cur)) }
             }
