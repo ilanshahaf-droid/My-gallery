@@ -1,5 +1,7 @@
 package com.ilan.gallery
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -467,7 +469,9 @@ fun SelectionBar(count: Int, sizeText: String?, onClear: () -> Unit, onAll: (() 
             }
             if (onAll != null) TextButton(onClick = onAll) { Text("בחירת הכל") }
         }
-        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) { actions() }
+        // one line of labels; when there are many buttons the row scrolls sideways instead of squeezing them
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp, start = 4.dp, end = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) { actions() }
     }
 }
 
@@ -479,7 +483,7 @@ fun BarAction(emoji: String, label: String, enabled: Boolean = true, onClick: ()
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(emoji, fontSize = 20.sp, color = if (enabled) Color.Unspecified else Muted)
-        Text(label, fontSize = 11.sp, color = if (enabled) MaterialTheme.colorScheme.onBackground else Muted)
+        Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false, color = if (enabled) MaterialTheme.colorScheme.onBackground else Muted)
     }
 }
 

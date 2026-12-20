@@ -1,5 +1,7 @@
 package com.ilan.gallery
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -621,8 +623,8 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
             }
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).navigationBarsPadding()
-                    .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .horizontalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
             ) {
                 ViewerAction("📤", "שיתוף") { shareMedia(ctx, listOf(cur)) }
                 ViewerAction("✏️", "עריכה") {
@@ -653,11 +655,11 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
 @Composable
 private fun ViewerAction(emoji: String, label: String, onClick: () -> Unit) {
     Column(
-        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp),
+        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(emoji, fontSize = 20.sp)
-        Text(label, color = Color.White, fontSize = 12.sp)
+        Text(label, color = Color.White, fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
 }
 
