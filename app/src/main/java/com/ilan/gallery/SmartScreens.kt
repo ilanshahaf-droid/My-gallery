@@ -80,18 +80,26 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     val favScope = rememberCoroutineScope()
     var photosPick by remember { mutableStateOf<List<MediaItem>?>(null) }
     extra()
-    BarAction("☁️", "לענן") { cloudPick = true }
-    BarAction("📚", "לאלבום") { album = true }
-    BarAction("📤", "שיתוף") { shareMedia(ctx, sel) }
-    QuickShareAction { pkg -> shareMedia(ctx, sel, pkg) }
-    BarAction("💝", "לזכרונות") { memories = true }
-    if (remember { SederYom.installed(ctx) }) BarAction("🗂️", "לסדר יום") { sederYom = true }
+    val hasSeder = remember { SederYom.installed(ctx) }
     val allFav = sel.isNotEmpty() && sel.all { Favorites.isFav(it.id) }
-    BarAction(if (allFav) "🤍" else "❤️", if (allFav) "הסרה ממועדפים" else "מועדף") {
-        favScope.launch { val added = Favorites.toggle(ctx, sel.map { it.id }); toast(ctx, if (added) "נוסף למועדפים" else "הוסר מהמועדפים"); onClear() }
+    // order, visibility and look come from the settings ("פעולות אחרי בחירה")
+    for (k in SelActions.order()) {
+        if (k in SelActions.hidden()) continue
+        val st = SelActions.style(k)
+        when (k) {
+            "cloud" -> BarAction("☁️", "לענן", style = st) { cloudPick = true }
+            "album" -> BarAction("📚", "לאלבום", style = st) { album = true }
+            "share" -> BarAction("📤", "שיתוף", style = st) { shareMedia(ctx, sel) }
+            "quick" -> QuickShareAction(st) { pkg -> shareMedia(ctx, sel, pkg) }
+            "memories" -> BarAction("💝", "לזכרונות", style = st) { memories = true }
+            "seder" -> if (hasSeder) BarAction("🗂️", "לסדר יום", style = st) { sederYom = true }
+            "fav" -> BarAction(if (allFav) "🤍" else "❤️", if (allFav) "הסרה ממועדפים" else "מועדף", style = st) {
+                favScope.launch { val added = Favorites.toggle(ctx, sel.map { it.id }); toast(ctx, if (added) "נוסף למועדפים" else "הוסר מהמועדפים"); onClear() }
+            }
+            "lock" -> BarAction("🔒", "לנעולה", style = st) { lockAsk = true }
+            "delete" -> BarAction("🗑️", "מחיקה", style = st) { act.trash(sel) { onClear() } }
+        }
     }
-    BarAction("🔒", "לנעולה") { lockAsk = true }
-    BarAction("🗑️", "מחיקה") { act.trash(sel) { onClear() } }
     if (album) AddToAlbumDialog(sel.map { it.id }) { album = false; onClear() }
     if (memories) MemoriesDialog(act, sel) { memories = false; onClear() }
     if (cloudPick) CloudPickDialog(

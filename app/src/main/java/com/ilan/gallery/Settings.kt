@@ -1,5 +1,6 @@
 package com.ilan.gallery
 
+import androidx.compose.foundation.layout.PaddingValues
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -175,7 +176,13 @@ object Prefs {
     var fRecentSort by PInt("f_recent_sort", 1)
     var fRecentDesc by PBool("f_recent_desc", true)
     var calNames by PBool("cal_names", true)
-    var favAlbum by PLong("fav_album", -1L)          // trips named after diary events
+    var favAlbum by PLong("fav_album", -1L)
+    var actOrder by PStr("act_order", "")        // order of the actions after selecting photos
+    var actHidden by PStr("act_hidden", "")
+    var actStyles by PStr("act_styles", "")      // key:0 icon / 1 emoji / 2 text only
+    var actSize by PInt("act_size", 1)           // 0 small, 1 medium, 2 large
+    var actLabels by PBool("act_labels", true)
+    var actPos by PInt("act_pos", 0)             // 0 top, 1 bottom of the screen          // trips named after diary events
     var cleanupMonthly by PBool("cleanup_monthly", true)
     var gpAuto by PBool("gp_auto", false)        // new albums go to Google Photos automatically
     var gpSince by PLong("gp_since", 0L)         // albums with a bigger id count as "new"
@@ -467,7 +474,13 @@ fun GallerySettings(onDismiss: () -> Unit) {
             },
         ),
         listOf(
-            SetCat("☑️", "בחירה ושיתוף", "בחירה לפי תאריך, איכות שיתוף, שיתוף מהיר") {
+            SetCat("☑️", "בחירה ושיתוף", "פעולות אחרי בחירה, איכות שיתוף, שיתוף מהיר") {
+                var actEdit by remember { mutableStateOf(false) }
+                SetSection("פעולות אחרי בחירה") {
+                    SetLink("סדר, מראה ומיקום של הפעולות", SelActions.order().filter { it !in SelActions.hidden() }.size.toString() + " פעולות · " +
+                        (if (Prefs.actPos == 0) "למעלה" else "למטה"), divider = false) { actEdit = true }
+                }
+                if (actEdit) SelActionsSheet { actEdit = false }
                 SetSection("בחירה") {
                     SetSwitch("לחיצה על תאריך בוחרת את כל התמונות שלו", "בזמן בחירה", Prefs.gHeaderSelect) { Prefs.gHeaderSelect = it }
                     SetSwitch("הצגת הגודל הכולל של הנבחרים", checked = Prefs.gShowSize) { Prefs.gShowSize = it }
@@ -835,5 +848,75 @@ fun SederYomSection() {
             if (it && android.os.Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
                 notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+}
+
+
+// ───────────────────────── actions after selecting photos ─────────────────────────
+
+object SelActions {
+    /** key → (emoji, name) */
+    val all = linkedMapOf(
+        "cloud" to ("☁️" to "לענן"), "album" to ("📚" to "לאלבום"), "share" to ("📤" to "שיתוף"),
+        "quick" to ("🟢" to "שיתוף מהיר"), "memories" to ("💝" to "לזכרונות"), "seder" to ("🗂️" to "לסדר יום"),
+        "fav" to ("❤️" to "מועדף"), "lock" to ("🔒" to "לנעולה"), "delete" to ("🗑️" to "מחיקה"),
+    )
+    fun order(): List<String> {
+        val saved = Prefs.actOrder.split(',').filter { it in all.keys }.distinct()
+        return saved + all.keys.filter { it !in saved }
+    }
+    fun hidden(): Set<String> = Prefs.actHidden.split(',').filter { it.isNotBlank() }.toSet()
+    fun style(k: String): Int = Prefs.actStyles.split(',').firstOrNull { it.startsWith("$k:") }?.substringAfter(':')?.toIntOrNull() ?: 0
+    fun setStyle(k: String, v: Int) {
+        Prefs.actStyles = (Prefs.actStyles.split(',').filter { it.isNotBlank() && !it.startsWith("$k:") } + "$k:$v").joinToString(",")
+    }
+    val styles = listOf("אייקון", "אימוג'י", "טקסט בלבד")
+}
+
+@Composable
+fun SelActionsSheet(onDismiss: () -> Unit) = SettingsSheet("פעולות אחרי בחירה", onDismiss) {
+    SetSection("מראה ומיקום") {
+        SetPick("מיקום הפעולות", listOf("למעלה, מתחת למספר הנבחרים", "למטה, בתחתית המסך"), Prefs.actPos) { Prefs.actPos = it }
+        SetPick("גודל האייקונים", listOf("קטן", "בינוני", "גדול"), Prefs.actSize) { Prefs.actSize = it }
+        SetSwitch("שם מתחת לכל אייקון", checked = Prefs.actLabels, divider = false) { Prefs.actLabels = it }
+    }
+    // live preview
+    SetSection("תצוגה מקדימה") {
+        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
+                SelActions.order().filter { it !in SelActions.hidden() }.forEach { k ->
+                    val (e, n) = SelActions.all[k]!!
+                    BarAction(e, n, style = SelActions.style(k), appIcon = if (k == "quick") "com.whatsapp" else null) {}
+                }
+            }
+        }
+    }
+    val order = SelActions.order()
+    val hidden = SelActions.hidden()
+    var stylePick by remember { mutableStateOf<String?>(null) }
+    SetSection("סדר, הצגה ומראה לכל פעולה", footer = "החצים מזיזים פעולה. המתג מציג או מסתיר אותה. לחיצה על המראה מחליפה בין אייקון, אימוג'י וטקסט בלבד.") {
+        order.forEachIndexed { i, k ->
+            val (e, n) = SelActions.all[k]!!
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(enabled = i > 0, onClick = { Prefs.actOrder = order.toMutableList().apply { add(i - 1, removeAt(i)) }.joinToString(",") }, contentPadding = PaddingValues(4.dp)) { Text("▲") }
+                TextButton(enabled = i < order.lastIndex, onClick = { Prefs.actOrder = order.toMutableList().apply { add(i + 1, removeAt(i)) }.joinToString(",") }, contentPadding = PaddingValues(4.dp)) { Text("▼") }
+                val ic = iconFor(e)
+                Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+                    if (SelActions.style(k) == 0 && ic != null) Icon(ic, null, Modifier.size(22.dp)) else if (SelActions.style(k) == 1) Text(e, fontSize = 18.sp)
+                }
+                Text(n, fontSize = 16.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                TextButton(onClick = { stylePick = k }) { Text(SelActions.styles[SelActions.style(k)], fontSize = 13.sp) }
+                Switch(k !in hidden, { on -> Prefs.actHidden = (if (on) hidden - k else hidden + k).joinToString(",") })
+            }
+            if (i < order.lastIndex) RowDivider()
+        }
+    }
+    SetSection(null) {
+        SetLink("החזרת ברירת המחדל", divider = false) {
+            Prefs.actOrder = ""; Prefs.actHidden = ""; Prefs.actStyles = ""; Prefs.actSize = 1; Prefs.actLabels = true; Prefs.actPos = 0
+        }
+    }
+    stylePick?.let { k ->
+        RadioDialog("מראה: ${SelActions.all[k]!!.second}", SelActions.styles, SelActions.style(k), { stylePick = null }) { v -> SelActions.setStyle(k, v); stylePick = null }
     }
 }

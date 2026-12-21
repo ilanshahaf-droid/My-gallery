@@ -1,5 +1,12 @@
 package com.ilan.gallery
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.graphics.drawable.toBitmap
+import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.shadow
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -471,26 +478,64 @@ fun SelectionBar(count: Int, sizeText: String?, onClear: () -> Unit, onAll: (() 
             }
             if (onAll != null) TextButton(onClick = onAll) { Text("בחירת הכל") }
         }
-        // one line of labels; when there are many buttons the row scrolls sideways instead of squeezing them
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp, start = 4.dp, end = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) { actions() }
+        if (Prefs.actPos == 0) ActionsRow(actions)
+    }
+    // "bottom" position: the actions are drawn by the host at the bottom of the screen
+    if (Prefs.actPos == 1) {
+        val mine = remember { Any() }
+        SideEffect { BottomActions.owner = mine; BottomActions.content = actions }
+        DisposableEffect(Unit) { onDispose { if (BottomActions.owner === mine) { BottomActions.content = null; BottomActions.owner = null } } }
+    }
+}
+
+/** one line of labels; when there are many buttons the row scrolls sideways instead of squeezing them */
+@Composable
+fun ActionsRow(actions: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp, start = 4.dp, end = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) { actions() }
+}
+
+object BottomActions {
+    var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+    var owner: Any? = null
+}
+
+/** Bottom bar for the selection actions, when the user put them at the bottom */
+@Composable
+fun BottomActionsHost(modifier: Modifier) {
+    val c = BottomActions.content ?: return
+    Box(modifier.fillMaxWidth().shadow(12.dp).background(MaterialTheme.colorScheme.surface).navigationBarsPadding().padding(top = 6.dp, bottom = 4.dp)) {
+        ActionsRow(c)
     }
 }
 
 @Composable
-fun BarAction(emoji: String, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun BarAction(emoji: String, label: String, enabled: Boolean = true, style: Int = 0, appIcon: String? = null, onClick: () -> Unit) {
+    val size = when (Prefs.actSize) { 0 -> 20.dp; 2 -> 30.dp; else -> 24.dp }
+    val textOnly = style == 2
     Column(
         Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 6.dp).widthIn(min = 52.dp),
+            .padding(horizontal = 8.dp, vertical = 6.dp).widthIn(min = if (textOnly) 0.dp else 52.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val ic = iconFor(emoji)
-        if (ic != null) Icon(ic, null, Modifier.size(24.dp), tint = when {
-            !enabled -> Muted
-            emoji == "❤️" -> Color(0xFFE53935)
-            else -> MaterialTheme.colorScheme.onBackground
-        })
-        else Text(emoji, fontSize = 20.sp, color = if (enabled) Color.Unspecified else Muted)
+        val ic = if (style == 0) iconFor(emoji) else null
+        val ctx = LocalContext.current
+        val appBmp = if (style == 0 && appIcon != null) remember(appIcon) {
+            try { ctx.packageManager.getApplicationIcon(appIcon).toBitmap(96, 96).asImageBitmap() } catch (_: Exception) { null }
+        } else null
+        when {
+            textOnly -> {}
+            appBmp != null -> Image(appBmp, null, Modifier.size(size))
+            ic != null -> Icon(ic, null, Modifier.size(size), tint = when {
+                !enabled -> Muted
+                emoji == "❤️" -> Color(0xFFE53935)
+                else -> MaterialTheme.colorScheme.onBackground
+            })
+            else -> Text(emoji, fontSize = (size.value * 0.82f).sp, color = if (enabled) Color.Unspecified else Muted)
+        }
+        if (textOnly) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
+            color = if (enabled) MaterialTheme.colorScheme.primary else Muted, modifier = Modifier.padding(vertical = 8.dp)); return@Column }
+        if (!Prefs.actLabels) return@Column
         Spacer(Modifier.height(3.dp))
         Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false, color = if (enabled) MaterialTheme.colorScheme.onBackground else Muted)
     }
@@ -498,11 +543,11 @@ fun BarAction(emoji: String, label: String, enabled: Boolean = true, onClick: ()
 
 /** Quick-share button (e.g. WhatsApp) when one is set in the settings and installed */
 @Composable
-fun QuickShareAction(onShare: (String) -> Unit) {
+fun QuickShareAction(style: Int = 0, onShare: (String) -> Unit) {
     val ctx = LocalContext.current
     val t = quickTarget(ctx) ?: return
     val emoji = when (t.second) { "com.whatsapp" -> "🟢"; "com.google.android.gm" -> "✉️"; "com.microsoft.skydrive" -> "☁️"; else -> "📤" }
-    BarAction(emoji, t.first) { onShare(t.second) }
+    BarAction(emoji, t.first, style = style, appIcon = t.second) { onShare(t.second) }
 }
 
 
@@ -520,7 +565,9 @@ fun iconFor(emoji: String): androidx.compose.ui.graphics.vector.ImageVector? = w
     "🤍" -> AppIcons.FavoriteBorder
     "📅" -> AppIcons.Event
     "📄" -> AppIcons.Description
-    "🗂️" -> AppIcons.Alarm
+    "🗂️" -> AppIcons.EventNote
+    "💝" -> AppIcons.VolunteerActivism
+    "📌" -> AppIcons.PushPin
     else -> null
 }
 

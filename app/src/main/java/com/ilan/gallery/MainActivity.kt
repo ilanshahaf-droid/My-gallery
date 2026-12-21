@@ -623,6 +623,7 @@ fun Root(act: MainActivity) {
         is Screen.VideoEdit -> VideoEditScreen(act, top)
         is Screen.PersonView -> PersonScreen(act, top)
     }
+    BottomActionsHost(Modifier.align(Alignment.BottomCenter))
     // progress of long uploads, on every screen
     if (busy != null && top0 !is Screen.Cloud) Column(
         Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 84.dp)
