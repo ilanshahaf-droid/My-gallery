@@ -1,5 +1,6 @@
 package com.ilan.gallery
 
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -116,23 +117,23 @@ private fun FloatingTabs(act: MainActivity) {
         Triple("אלבומים", AppIcons.PhotoLibrary, AppIcons.PhotoLibraryFilled),
         Triple("קבצים", AppIcons.Folder, AppIcons.FolderFilled),
     )
-    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 28.dp, end = 28.dp, bottom = 10.dp, top = 4.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 8.dp, top = 2.dp), contentAlignment = Alignment.Center) {
         Row(
-            Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(32.dp)).clip(RoundedCornerShape(32.dp))
-                .background(MaterialTheme.colorScheme.surface).padding(6.dp),
+            Modifier.widthIn(max = 300.dp).fillMaxWidth(0.78f).shadow(8.dp, RoundedCornerShape(28.dp)).clip(RoundedCornerShape(28.dp))
+                .background(MaterialTheme.colorScheme.surface).padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             tabs.forEachIndexed { i, (label, icon, filled) ->
                 val on = act.tab == i
                 Column(
-                    Modifier.weight(1f).clip(RoundedCornerShape(26.dp))
+                    Modifier.weight(1f).clip(RoundedCornerShape(24.dp))
                         .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
-                        .clickable { act.tab = i }.padding(vertical = 8.dp),
+                        .clickable { act.tab = i }.padding(vertical = 5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(if (on) filled else icon, label, Modifier.size(24.dp),
+                    Icon(if (on) filled else icon, label, Modifier.size(21.dp),
                         tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
-                    Text(label, fontSize = 12.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                    Text(label, fontSize = 11.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
                         color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
                 }
             }
