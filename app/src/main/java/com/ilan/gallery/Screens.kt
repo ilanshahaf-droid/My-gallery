@@ -1,5 +1,9 @@
 package com.ilan.gallery
 
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import android.content.Intent
@@ -92,22 +96,45 @@ import java.io.File
 fun HomeTabs(act: MainActivity) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                listOf("🖼️" to "גלריה", "📚" to "אלבומים", "📁" to "קבצים").forEachIndexed { i, (e, t) ->
-                    NavigationBarItem(
-                        selected = act.tab == i, onClick = { act.tab = i },
-                        icon = { Text(e, fontSize = 20.sp) }, label = { Text(t) },
-                    )
-                }
-            }
-        },
+        bottomBar = { FloatingTabs(act) },
     ) { pad ->
         Box(Modifier.fillMaxSize().padding(pad)) {
             when (act.tab) {
                 0 -> GalleryScreen(act)
                 1 -> AlbumsTab(act)
                 else -> FilesScreen(act)
+            }
+        }
+    }
+}
+
+/** One UI-style floating pill with the three tabs */
+@Composable
+private fun FloatingTabs(act: MainActivity) {
+    val tabs = listOf(
+        Triple("גלריה", AppIcons.Photo, AppIcons.PhotoFilled),
+        Triple("אלבומים", AppIcons.PhotoLibrary, AppIcons.PhotoLibraryFilled),
+        Triple("קבצים", AppIcons.Folder, AppIcons.FolderFilled),
+    )
+    Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 28.dp, end = 28.dp, bottom = 10.dp, top = 4.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(32.dp)).clip(RoundedCornerShape(32.dp))
+                .background(MaterialTheme.colorScheme.surface).padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            tabs.forEachIndexed { i, (label, icon, filled) ->
+                val on = act.tab == i
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(26.dp))
+                        .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
+                        .clickable { act.tab = i }.padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Icon(if (on) filled else icon, label, Modifier.size(24.dp),
+                        tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
+                    Text(label, fontSize = 12.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                        color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
+                }
             }
         }
     }
@@ -151,12 +178,14 @@ fun GalleryScreen(act: MainActivity) {
     Column(Modifier.fillMaxSize()) {
         if (selected.isEmpty()) {
             TopBar("התמונות שלי", subtitle = if (items.size == media.size) "${fmtNum(media.size)} פריטים" else "${fmtNum(items.size)} מתוך ${fmtNum(media.size)}") {
-                IconButton(onClick = { act.go(Screen.Search()) }) { Icon(Icons.Filled.Search, "חיפוש", tint = Muted) }
-                TextButton(onClick = { filtering = true }) {
-                    Text(if (act.gFilter.active) "סינון ●" else "סינון", color = if (act.gFilter.active) MaterialTheme.colorScheme.primary else Muted)
+                IconButton(onClick = { act.go(Screen.Search()) }) { Icon(AppIcons.Search, "חיפוש") }
+                IconButton(onClick = { filtering = true }) {
+                    BadgedBox(badge = { if (act.gFilter.active) Badge() }) {
+                        Icon(AppIcons.Tune, "סינון", tint = if (act.gFilter.active) MaterialTheme.colorScheme.primary else LocalContentColor.current)
+                    }
                 }
                 Box {
-                    IconButton(onClick = { gMenu = true }) { Icon(Icons.Filled.MoreVert, "עוד", tint = Muted) }
+                    IconButton(onClick = { gMenu = true }) { Icon(AppIcons.MoreVert, "עוד") }
                     DropdownMenu(gMenu, { gMenu = false }) {
                         DropdownMenuItem({ Text("🧹 ניקוי הגלריה") }, { gMenu = false; act.go(Screen.Cleanup) })
                         DropdownMenuItem({ Text("☁️ מה לא מגובה") }, { gMenu = false; act.go(Screen.Backup) })
@@ -187,16 +216,14 @@ fun GalleryScreen(act: MainActivity) {
                 LinearProgressIndicator(progress = { done / total.toFloat() }, modifier = Modifier.fillMaxWidth().height(3.dp))
             }
         }
-        LazyRow(contentPadding = PaddingValues(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LazyRow(contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(Cat.entries.filter { it == Cat.ALL || (counts[it] ?: 0) > 0 || it == Cat.PEOPLE || it == Cat.DOCS }) { c ->
-                if (c == Cat.PEOPLE) {   // shortcut to naming people
-                    FilterChip(selected = false, onClick = { act.go(Screen.People) }, label = { Text("👤 מי זה?") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (c == Cat.PEOPLE) SoftChip("מי זה?", false) { act.go(Screen.People) }   // shortcut to naming people
+                    SoftChip(c.title, act.cat == c, counts[c] ?: 0) {
+                        act.cat = c; selected = emptySet(); scope.launch { act.galleryGrid.scrollToItem(0) }
+                    }
                 }
-                FilterChip(
-                    selected = act.cat == c,
-                    onClick = { act.cat = c; selected = emptySet(); scope.launch { act.galleryGrid.scrollToItem(0) } },
-                    label = { Text("${c.title} · ${fmtNum(counts[c] ?: 0)}") },
-                )
             }
         }
         val empty = when {
@@ -658,7 +685,10 @@ private fun ViewerAction(emoji: String, label: String, onClick: () -> Unit) {
         Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(emoji, fontSize = 20.sp)
+        val ic = iconFor(emoji)
+        if (ic != null) Icon(ic, null, Modifier.size(24.dp), tint = if (emoji == "❤️") Color(0xFFFF5252) else Color.White)
+        else Text(emoji, fontSize = 20.sp)
+        Spacer(Modifier.height(3.dp))
         Text(label, color = Color.White, fontSize = 12.sp, maxLines = 1, softWrap = false)
     }
 }

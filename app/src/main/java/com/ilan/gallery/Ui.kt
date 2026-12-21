@@ -1,5 +1,7 @@
 package com.ilan.gallery
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import android.app.Activity
@@ -231,13 +233,13 @@ fun openMediaWith(ctx: Context, m: MediaItem, action: String, chooser: Boolean =
 @Composable
 fun TopBar(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null, actions: @Composable () -> Unit = {}) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "חזרה") }
-        else Spacer(Modifier.width(8.dp))
+        else Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, fontSize = if (onBack == null) 26.sp else 21.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, fontSize = 13.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         actions()
@@ -400,14 +402,14 @@ fun MediaGrid(
                     Row(
                         Modifier.fillMaxWidth()
                             .then(if (canSelect) Modifier.clickable { onSelect(if (all) selected - e.ids.toSet() else selected + e.ids) } else Modifier)
-                            .padding(start = 12.dp, end = 12.dp, top = if (e.big) 18.dp else 10.dp, bottom = 6.dp),
+                            .padding(start = 14.dp, end = 14.dp, top = if (e.big) 22.dp else 14.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             e.label, modifier = Modifier.weight(1f),
-                            fontWeight = if (e.big) FontWeight.Bold else FontWeight.SemiBold,
-                            fontSize = if (e.big) 18.sp else 14.sp,
-                            color = if (e.big) MaterialTheme.colorScheme.onBackground else Muted,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = if (e.big) 21.sp else 16.sp,
+                            color = if (e.big) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
                         )
                         if (canSelect) SelectDot(all, 20.dp)
                     }
@@ -416,7 +418,7 @@ fun MediaGrid(
                     val m = e.item
                     val sel = m.id in selected
                     Box(
-                        Modifier.padding(1.5.dp).aspectRatio(1f).clip(shape)
+                        Modifier.padding(1.dp).aspectRatio(1f).clip(shape)
                             .combinedClickable(
                                 onClick = {
                                     if (selecting) onSelect(if (sel) selected - m.id else selected + m.id)
@@ -478,11 +480,18 @@ fun SelectionBar(count: Int, sizeText: String?, onClear: () -> Unit, onAll: (() 
 @Composable
 fun BarAction(emoji: String, label: String, enabled: Boolean = true, onClick: () -> Unit) {
     Column(
-        Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+        Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp).widthIn(min = 52.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(emoji, fontSize = 20.sp, color = if (enabled) Color.Unspecified else Muted)
+        val ic = iconFor(emoji)
+        if (ic != null) Icon(ic, null, Modifier.size(24.dp), tint = when {
+            !enabled -> Muted
+            emoji == "❤️" -> Color(0xFFE53935)
+            else -> MaterialTheme.colorScheme.onBackground
+        })
+        else Text(emoji, fontSize = 20.sp, color = if (enabled) Color.Unspecified else Muted)
+        Spacer(Modifier.height(3.dp))
         Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false, color = if (enabled) MaterialTheme.colorScheme.onBackground else Muted)
     }
 }
@@ -494,4 +503,36 @@ fun QuickShareAction(onShare: (String) -> Unit) {
     val t = quickTarget(ctx) ?: return
     val emoji = when (t.second) { "com.whatsapp" -> "🟢"; "com.google.android.gm" -> "✉️"; "com.microsoft.skydrive" -> "☁️"; else -> "📤" }
     BarAction(emoji, t.first) { onShare(t.second) }
+}
+
+
+/** The app's emoji action names → clean outlined icons (emoji kept where there's no icon) */
+fun iconFor(emoji: String): androidx.compose.ui.graphics.vector.ImageVector? = when (emoji) {
+    "📤" -> AppIcons.Share
+    "🗑️", "🗑" -> AppIcons.Delete
+    "✏️" -> AppIcons.Edit
+    "ℹ️" -> AppIcons.Info
+    "📚" -> AppIcons.PhotoAlbum
+    "☁️" -> AppIcons.Cloud
+    "🔒" -> AppIcons.Lock
+    "🔓" -> AppIcons.LockOpen
+    "❤️" -> AppIcons.FavoriteFilled
+    "🤍" -> AppIcons.FavoriteBorder
+    "📅" -> AppIcons.Event
+    "📄" -> AppIcons.Description
+    "🗂️" -> AppIcons.Alarm
+    else -> null
+}
+
+/** Compact rounded chip (Samsung-style): tinted when selected, soft grey otherwise */
+@Composable
+fun SoftChip(label: String, selected: Boolean, count: Int? = null, leading: androidx.compose.ui.graphics.vector.ImageVector? = null, onClick: () -> Unit) {
+    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    Row(Modifier.height(36.dp).clip(RoundedCornerShape(18.dp)).background(bg).clickable(onClick = onClick).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (leading != null) { Icon(leading, null, Modifier.size(18.dp), tint = fg); Spacer(Modifier.width(6.dp)) }
+        Text(label, fontSize = 14.sp, color = fg, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+        if (count != null) { Spacer(Modifier.width(6.dp)); Text(fmtNum(count), fontSize = 12.sp, color = fg.copy(alpha = 0.7f)) }
+    }
 }
