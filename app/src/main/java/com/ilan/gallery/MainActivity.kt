@@ -279,6 +279,22 @@ class MainActivity : ComponentActivity() {
             if (e > s) { tab = 0; stack = listOf(Screen.Home, Screen.Range(s, e, i.getStringExtra("title").orEmpty())) }
         }
         if (i.getStringExtra("open") == "cleanup") { i.removeExtra("open"); tab = 0; stack = listOf(Screen.Home, Screen.Cleanup) }
+        // as the default app for downloads / folders
+        if (i.action == android.app.DownloadManager.ACTION_VIEW_DOWNLOADS) {
+            i.action = null
+            openInFiles(File(FileRepo.root, android.os.Environment.DIRECTORY_DOWNLOADS))
+        } else if (i.action == android.content.Intent.ACTION_VIEW && i.type?.let { it.contains("directory") || it == "resource/folder" } == true) {
+            val u = i.data; i.action = null
+            val path = when {
+                u == null -> null
+                u.scheme == "file" -> u.path
+                else -> try {   // content://…/document/primary%3ADownload%2Fx
+                    val id = android.provider.DocumentsContract.getDocumentId(u)
+                    if (id.startsWith("primary:")) FileRepo.root.absolutePath + "/" + id.removePrefix("primary:") else null
+                } catch (_: Exception) { null }
+            }
+            openInFiles(path?.let { File(it) } ?: File(FileRepo.root, android.os.Environment.DIRECTORY_DOWNLOADS))
+        }
     }
 
     // ───────── "הזכרונות שלנו" sign-in with Google ─────────

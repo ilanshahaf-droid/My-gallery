@@ -177,6 +177,9 @@ object Prefs {
     var fRecentDesc by PBool("f_recent_desc", true)
     var calNames by PBool("cal_names", true)
     var favAlbum by PLong("fav_album", -1L)
+    var fActOrder by PStr("f_act_order", "")
+    var fActHidden by PStr("f_act_hidden", "")
+    var fActStyles by PStr("f_act_styles", "")
     var actOrder by PStr("act_order", "")        // order of the actions after selecting photos
     var actHidden by PStr("act_hidden", "")
     var actStyles by PStr("act_styles", "")      // key:0 icon / 1 emoji / 2 text only
@@ -728,6 +731,15 @@ fun FilesSettings(onDismiss: () -> Unit) {
                     SetSwitch("הצגת קבצי מערכת מוסתרים", "שמות שמתחילים בנקודה", Prefs.fHidden, divider = false) { Prefs.fHidden = it }
                 }
             },
+            SetCat("☑️", "פעולות אחרי בחירה", "סדר, מראה ומיקום") {
+                var fa by remember { mutableStateOf(false) }
+                SetSection("פעולות אחרי בחירה") {
+                    SetLink("סדר, מראה ומיקום של הפעולות", "${FileActions.order().count { it !in FileActions.hidden() }} פעולות · " +
+                        (if (Prefs.actPos == 0) "למעלה" else "למטה"), divider = false) { fa = true }
+                }
+                if (fa) SelActionsSheet(FileActions, "פעולות אחרי בחירת קבצים") { fa = false }
+            },
+            SetCat("⭐", "אפליקציית ברירת מחדל", "הורדות, תיקיות ובחירת קבצים") { DefaultAppSection() },
             SetCat("⚙️", "מתקדם", "מציג פנימי, בחירת תיקיות") {
                 SetSection("מתקדם") {
                     SetSwitch("שימוש במציג שבתוך האפליקציה", "תמונות וסרטונים נפתחים בגלריה, לא באפליקציה אחרת", Prefs.fInAppViewer) { Prefs.fInAppViewer = it }
@@ -854,28 +866,49 @@ fun SederYomSection() {
 
 // ───────────────────────── actions after selecting photos ─────────────────────────
 
-object SelActions {
-    /** key → (emoji, name) */
-    val all = linkedMapOf(
-        "cloud" to ("☁️" to "לענן"), "album" to ("📚" to "לאלבום"), "share" to ("📤" to "שיתוף"),
-        "quick" to ("🟢" to "שיתוף מהיר"), "memories" to ("💝" to "לזכרונות"), "seder" to ("🗂️" to "לסדר יום"),
-        "fav" to ("❤️" to "מועדף"), "lock" to ("🔒" to "לנעולה"), "delete" to ("🗑️" to "מחיקה"),
-    )
+/** A configurable row of actions (order, visibility, look) — one for photos, one for files */
+class ActionSet(
+    val all: LinkedHashMap<String, Pair<String, String>>,     // key → (emoji, name)
+    private val getOrder: () -> String, private val setOrder: (String) -> Unit,
+    private val getHidden: () -> String, private val setHidden: (String) -> Unit,
+    private val getStyles: () -> String, private val setStyles: (String) -> Unit,
+) {
     fun order(): List<String> {
-        val saved = Prefs.actOrder.split(',').filter { it in all.keys }.distinct()
+        val saved = getOrder().split(',').filter { it in all.keys }.distinct()
         return saved + all.keys.filter { it !in saved }
     }
-    fun hidden(): Set<String> = Prefs.actHidden.split(',').filter { it.isNotBlank() }.toSet()
-    fun style(k: String): Int = Prefs.actStyles.split(',').firstOrNull { it.startsWith("$k:") }?.substringAfter(':')?.toIntOrNull() ?: 0
+    fun move(i: Int, d: Int) { val o = order().toMutableList(); o.add(i + d, o.removeAt(i)); setOrder(o.joinToString(",")) }
+    fun hidden(): Set<String> = getHidden().split(',').filter { it.isNotBlank() }.toSet()
+    fun setShown(k: String, on: Boolean) { setHidden((if (on) hidden() - k else hidden() + k).joinToString(",")) }
+    fun style(k: String): Int = getStyles().split(',').firstOrNull { it.startsWith("$k:") }?.substringAfter(':')?.toIntOrNull() ?: 0
     fun setStyle(k: String, v: Int) {
-        Prefs.actStyles = (Prefs.actStyles.split(',').filter { it.isNotBlank() && !it.startsWith("$k:") } + "$k:$v").joinToString(",")
+        setStyles((getStyles().split(',').filter { it.isNotBlank() && !it.startsWith("$k:") } + "$k:$v").joinToString(","))
     }
+    fun reset() { setOrder(""); setHidden(""); setStyles("") }
     val styles = listOf("אייקון", "אימוג'י", "טקסט בלבד")
 }
 
+val SelActions = ActionSet(
+    linkedMapOf(
+        "cloud" to ("☁️" to "לענן"), "album" to ("📚" to "לאלבום"), "share" to ("📤" to "שיתוף"),
+        "quick" to ("🟢" to "שיתוף מהיר"), "memories" to ("💝" to "לזכרונות"), "seder" to ("🗂️" to "לסדר יום"),
+        "fav" to ("❤️" to "מועדף"), "lock" to ("🔒" to "לנעולה"), "delete" to ("🗑️" to "מחיקה"),
+    ),
+    { Prefs.actOrder }, { Prefs.actOrder = it }, { Prefs.actHidden }, { Prefs.actHidden = it }, { Prefs.actStyles }, { Prefs.actStyles = it },
+)
+
+val FileActions = ActionSet(
+    linkedMapOf(
+        "share" to ("📤" to "שיתוף"), "quick" to ("🟢" to "שיתוף מהיר"), "cloud" to ("☁️" to "לענן"),
+        "copy" to ("📋" to "העתקה"), "move" to ("✂️" to "העברה"), "rename" to ("✏️" to "שם"),
+        "lock" to ("🔒" to "לנעולה"), "delete" to ("🗑️" to "מחיקה"),
+    ),
+    { Prefs.fActOrder }, { Prefs.fActOrder = it }, { Prefs.fActHidden }, { Prefs.fActHidden = it }, { Prefs.fActStyles }, { Prefs.fActStyles = it },
+)
+
 @Composable
-fun SelActionsSheet(onDismiss: () -> Unit) = SettingsSheet("פעולות אחרי בחירה", onDismiss) {
-    SetSection("מראה ומיקום") {
+fun SelActionsSheet(set: ActionSet = SelActions, title: String = "פעולות אחרי בחירה", onDismiss: () -> Unit) = SettingsSheet(title, onDismiss) {
+    SetSection("מראה ומיקום", footer = "גודל, שמות ומיקום משותפים לגלריה ולקבצים.") {
         SetPick("מיקום הפעולות", listOf("למעלה, מתחת למספר הנבחרים", "למטה, בתחתית המסך"), Prefs.actPos) { Prefs.actPos = it }
         SetPick("גודל האייקונים", listOf("קטן", "בינוני", "גדול"), Prefs.actSize) { Prefs.actSize = it }
         SetSwitch("שם מתחת לכל אייקון", checked = Prefs.actLabels, divider = false) { Prefs.actLabels = it }
@@ -884,39 +917,59 @@ fun SelActionsSheet(onDismiss: () -> Unit) = SettingsSheet("פעולות אחר�
     SetSection("תצוגה מקדימה") {
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
-                SelActions.order().filter { it !in SelActions.hidden() }.forEach { k ->
-                    val (e, n) = SelActions.all[k]!!
-                    BarAction(e, n, style = SelActions.style(k), appIcon = if (k == "quick") "com.whatsapp" else null) {}
+                set.order().filter { it !in set.hidden() }.forEach { k ->
+                    val (e, n) = set.all[k]!!
+                    BarAction(e, n, style = set.style(k), appIcon = if (k == "quick") "com.whatsapp" else null) {}
                 }
             }
         }
     }
-    val order = SelActions.order()
-    val hidden = SelActions.hidden()
+    val order = set.order()
+    val hidden = set.hidden()
     var stylePick by remember { mutableStateOf<String?>(null) }
     SetSection("סדר, הצגה ומראה לכל פעולה", footer = "החצים מזיזים פעולה. המתג מציג או מסתיר אותה. לחיצה על המראה מחליפה בין אייקון, אימוג'י וטקסט בלבד.") {
         order.forEachIndexed { i, k ->
-            val (e, n) = SelActions.all[k]!!
+            val (e, n) = set.all[k]!!
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = i > 0, onClick = { Prefs.actOrder = order.toMutableList().apply { add(i - 1, removeAt(i)) }.joinToString(",") }, contentPadding = PaddingValues(4.dp)) { Text("▲") }
-                TextButton(enabled = i < order.lastIndex, onClick = { Prefs.actOrder = order.toMutableList().apply { add(i + 1, removeAt(i)) }.joinToString(",") }, contentPadding = PaddingValues(4.dp)) { Text("▼") }
+                TextButton(enabled = i > 0, onClick = { set.move(i, -1) }, contentPadding = PaddingValues(4.dp)) { Text("▲") }
+                TextButton(enabled = i < order.lastIndex, onClick = { set.move(i, 1) }, contentPadding = PaddingValues(4.dp)) { Text("▼") }
                 val ic = iconFor(e)
                 Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
-                    if (SelActions.style(k) == 0 && ic != null) Icon(ic, null, Modifier.size(22.dp)) else if (SelActions.style(k) == 1) Text(e, fontSize = 18.sp)
+                    if (set.style(k) == 0 && ic != null) Icon(ic, null, Modifier.size(22.dp)) else if (set.style(k) == 1) Text(e, fontSize = 18.sp)
                 }
                 Text(n, fontSize = 16.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
-                TextButton(onClick = { stylePick = k }) { Text(SelActions.styles[SelActions.style(k)], fontSize = 13.sp) }
-                Switch(k !in hidden, { on -> Prefs.actHidden = (if (on) hidden - k else hidden + k).joinToString(",") })
+                TextButton(onClick = { stylePick = k }) { Text(set.styles[set.style(k)], fontSize = 13.sp) }
+                Switch(k !in hidden, { on -> set.setShown(k, on) })
             }
             if (i < order.lastIndex) RowDivider()
         }
     }
     SetSection(null) {
         SetLink("החזרת ברירת המחדל", divider = false) {
-            Prefs.actOrder = ""; Prefs.actHidden = ""; Prefs.actStyles = ""; Prefs.actSize = 1; Prefs.actLabels = true; Prefs.actPos = 0
+            set.reset(); Prefs.actSize = 1; Prefs.actLabels = true; Prefs.actPos = 0
         }
     }
     stylePick?.let { k ->
-        RadioDialog("מראה: ${SelActions.all[k]!!.second}", SelActions.styles, SelActions.style(k), { stylePick = null }) { v -> SelActions.setStyle(k, v); stylePick = null }
+        RadioDialog("מראה: ${set.all[k]!!.second}", set.styles, set.style(k), { stylePick = null }) { v -> set.setStyle(k, v); stylePick = null }
+    }
+}
+
+
+/** How to make גלריה+ the app that opens downloads/folders and picks files for other apps */
+@Composable
+fun DefaultAppSection() {
+    val ctx = LocalContext.current
+    SetSection("גלריה+ כאפליקציית ברירת המחדל לקבצים", footer = "אנדרואיד לא מאפשר לאפליקציה לקבוע את עצמה כברירת מחדל — זה נעשה פעם אחת בחלון הבחירה: בוחרים \"גלריה+\" ולוחצים \"תמיד\". אם כבר נבחרה אפליקציה אחרת עם \"תמיד\", קודם מנקים אותה (הכפתור למטה).") {
+        SetLink("📥 פתיחת ההורדות", sub = "התראת הורדה ← \"פתיחת תיקייה\" / \"הורדות\" ← בוחרים גלריה+ ← תמיד") {
+            try { ctx.startActivity(android.content.Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS)) } catch (_: Exception) {}
+        }
+        SetLink("📂 בחירת קבצים לאפליקציות אחרות", sub = "כשאפליקציה מבקשת לצרף קובץ (וואטסאפ, Gmail…) תופיע גלריה+ ברשימה, עם חיפוש וקבצים אחרונים") {}
+        SetLink("🧹 ניקוי ברירת מחדל קודמת", sub = "פותח את הגדרות \"הקבצים שלי\" של סמסונג ← \"הגדרה כברירת מחדל\" ← ניקוי") {
+            try { ctx.startActivity(android.content.Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.sec.android.app.myfiles"))) }
+            catch (_: Exception) { try { ctx.startActivity(android.content.Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) } catch (_: Exception) {} }
+        }
+        SetLink("⚙️ אפליקציות ברירת מחדל בטלפון", divider = false) {
+            try { ctx.startActivity(android.content.Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) } catch (_: Exception) {}
+        }
     }
 }

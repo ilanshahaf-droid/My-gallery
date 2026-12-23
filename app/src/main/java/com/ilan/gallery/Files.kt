@@ -408,13 +408,23 @@ fun FilesScreen(act: MainActivity) {
                 onClear = { selected = emptySet() },
                 onAll = { selected = shown.filter { Prefs.fSelectDirs || it.isFile }.map { it.absolutePath }.toSet() },
             ) {
-                BarAction("📤", "שיתוף") { FileRepo.share(ctx, selFiles) }
-                QuickShareAction { pkg -> FileRepo.share(ctx, selFiles, pkg) }
-                BarAction("☁️", "לענן") { cloudPick = true }
-                BarAction("📋", "העתקה") { act.clip = selFiles; act.clipMove = false; selected = emptySet(); toast(ctx, clipHint) }
-                BarAction("✂️", "העברה") { act.clip = selFiles; act.clipMove = true; selected = emptySet(); toast(ctx, clipHint) }
-                BarAction("✏️", "שם", selFiles.size == 1) { renaming = selFiles.first() }
-                BarAction("🗑️", "מחיקה") { deleting = selFiles }
+                for (k in FileActions.order()) {
+                    if (k in FileActions.hidden()) continue
+                    val st = FileActions.style(k)
+                    when (k) {
+                        "share" -> BarAction("📤", "שיתוף", style = st) { FileRepo.share(ctx, selFiles) }
+                        "quick" -> QuickShareAction(st) { pkg -> FileRepo.share(ctx, selFiles, pkg) }
+                        "cloud" -> BarAction("☁️", "לענן", style = st) { cloudPick = true }
+                        "copy" -> BarAction("📋", "העתקה", style = st) { act.clip = selFiles; act.clipMove = false; selected = emptySet(); toast(ctx, clipHint) }
+                        "move" -> BarAction("✂️", "העברה", style = st) { act.clip = selFiles; act.clipMove = true; selected = emptySet(); toast(ctx, clipHint) }
+                        "rename" -> BarAction("✏️", "שם", selFiles.size == 1, style = st) { renaming = selFiles.first() }
+                        "lock" -> BarAction("🔒", "לנעולה", files.isNotEmpty(), style = st) {
+                            val n = Vault.addFiles(ctx, files); selected = emptySet(); act.filesVersion++
+                            toast(ctx, if (n > 0) "$n קבצים עברו לתיקייה הנעולה" else "ההעברה נכשלה")
+                        }
+                        "delete" -> BarAction("🗑️", "מחיקה", style = st) { deleting = selFiles }
+                    }
+                }
             }
         } else when {
             q.isNotEmpty() -> TopBar("הקבצים שלי", "תוצאות חיפוש") { SettingsButton { settings = true } }

@@ -568,6 +568,8 @@ fun iconFor(emoji: String): androidx.compose.ui.graphics.vector.ImageVector? = w
     "🗂️" -> AppIcons.EventNote
     "💝" -> AppIcons.VolunteerActivism
     "📌" -> AppIcons.PushPin
+    "📋" -> AppIcons.ContentCopy
+    "✂️" -> AppIcons.ContentCut
     else -> null
 }
 
