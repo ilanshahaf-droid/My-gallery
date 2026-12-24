@@ -12,8 +12,8 @@ android {
         applicationId = "com.ilan.gallery"
         minSdk = 30
         targetSdk = 34
-        versionCode = 23
-        versionName = "1.19.0"
+        versionCode = 24
+        versionName = "1.20.0"
         // phones only (arm64) — keeps the APK small
         ndk { abiFilters += "arm64-v8a" }
     }

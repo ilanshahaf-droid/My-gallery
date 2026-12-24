@@ -94,6 +94,18 @@
             </intent-filter>
         </activity>
 
+        <!-- גלריה+ inside Android's own file picker (side menu) -->
+        <provider
+            android:name=".DocsProvider"
+            android:authorities="${applicationId}.docs"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
         <!-- "choose a file" for other apps -->
         <activity android:name=".PickerActivity" android:exported="true" android:label="גלריה+ · קבצים">
             <intent-filter>
