@@ -31,7 +31,7 @@ class DocsProvider : DocumentsProvider() {
 
     override fun queryRoots(projection: Array<out String>?): Cursor = MatrixCursor(projection ?: ROOT_COLS).apply {
         newRow().add(Root.COLUMN_ROOT_ID, "gallery").add(Root.COLUMN_TITLE, "גלריה+")
-            .add(Root.COLUMN_SUMMARY, "אחרונים · מועדפים · אלבומים · ענן")
+            .add(Root.COLUMN_SUMMARY, "אחרונים, מועדפים, אלבומים וענן")
             .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_SEARCH or Root.FLAG_SUPPORTS_IS_CHILD)
             .add(Root.COLUMN_ICON, R.mipmap.ic_launcher).add(Root.COLUMN_DOCUMENT_ID, "root").add(Root.COLUMN_MIME_TYPES, "*/*")
     }
@@ -88,11 +88,11 @@ class DocsProvider : DocumentsProvider() {
         val ctx = context!!
         when {
             parentId == "root" -> {
-                folder(c, "recent", "🕒 קבצים אחרונים")
-                folder(c, "p:" + File(FileRepo.root, "Download").absolutePath, "📥 הורדות")
-                folder(c, "fav", "❤️ מועדפים")
-                folder(c, "albums", "📚 האלבומים שלי")
-                folder(c, "p:" + FileRepo.root.absolutePath, "📱 כל האחסון")
+                folder(c, "recent", "קבצים אחרונים")
+                folder(c, "p:" + File(FileRepo.root, "Download").absolutePath, "הורדות")
+                folder(c, "fav", "מועדפים")
+                folder(c, "albums", "האלבומים שלי")
+                folder(c, "p:" + FileRepo.root.absolutePath, "כל האחסון")
                 if (Prefs.driveConnected) folder(c, "c:g:0:", "Google Drive")
                 if (Prefs.odRefresh.isNotBlank()) folder(c, "c:o:0:", "OneDrive")
             }
