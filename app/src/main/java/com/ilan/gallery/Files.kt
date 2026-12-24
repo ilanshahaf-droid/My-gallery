@@ -218,7 +218,33 @@ object FileRepo {
 
     fun mime(f: File): String = MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
 
+    var pendingApk: File? = null
+
+    /** Installation files: Android requires the app that opens them to be allowed to install apps (asked once) */
+    private fun installApk(ctx: Context, f: File) {
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
+            pendingApk = f
+            toast(ctx, "פעם אחת: מאשרים לגלריה+ \"התקנת אפליקציות לא מוכרות\" וחוזרים")
+            ctx.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:${ctx.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        }
+        pendingApk = null
+        ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(fileUri(ctx, f), "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** After returning from the permission screen: continue the installation that was waiting */
+    fun resumeApk(ctx: Context) {
+        val f = pendingApk ?: return
+        if (ctx.packageManager.canRequestPackageInstalls()) installApk(ctx, f) else pendingApk = null
+    }
+
     fun open(ctx: Context, f: File, chooser: Boolean = false) {
+        if (f.name.endsWith(".apk", true) || f.name.endsWith(".apks", true)) {
+            try { installApk(ctx, f) } catch (e: Exception) { toast(ctx, "לא ניתן לפתוח את קובץ ההתקנה") }
+            return
+        }
         try {
             val i = Intent(Intent.ACTION_VIEW).setDataAndType(fileUri(ctx, f), mime(f)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             ctx.startActivity(if (chooser) Intent.createChooser(i, "פתיחה באמצעות") else i)

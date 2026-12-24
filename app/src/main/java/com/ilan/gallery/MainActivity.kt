@@ -518,6 +518,7 @@ class MainActivity : ComponentActivity() {
         resumeTick++
         checkPerms()
         if (hasMedia) onMediaReady()
+        FileRepo.resumeApk(this)   // back from "install unknown apps" → continue installing
     }
 
     override fun onStop() {
