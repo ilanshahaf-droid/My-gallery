@@ -646,7 +646,7 @@ fun FolderPickerDialog(title: String, onDismiss: () -> Unit, onPick: (java.io.Fi
                 }
             }
             if (path.size == 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FileRepo.quick().forEach { q -> SoftChip("${q.emoji} ${q.name}", false) { path = listOf(FileRepo.root) + generateSequence(q.dir) { it.parentFile }.takeWhile { it != FileRepo.root && it.absolutePath.length > FileRepo.root.absolutePath.length }.toList().reversed() } }
+                FileRepo.quick().forEach { q -> SoftChip("${q.emoji} ${q.title}", false) { path = listOf(FileRepo.root) + generateSequence(q.dir) { it.parentFile }.takeWhile { it != FileRepo.root && it.absolutePath.length > FileRepo.root.absolutePath.length }.toList().reversed() } }
             }
             androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f, fill = false)) {
                 if (dirs.isEmpty()) item { Text("אין כאן תיקיות", color = Muted, modifier = Modifier.padding(20.dp)) }
