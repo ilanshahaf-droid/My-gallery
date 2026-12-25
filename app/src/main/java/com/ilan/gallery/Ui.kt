@@ -1,5 +1,8 @@
 package com.ilan.gallery
 
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -468,7 +471,7 @@ fun SelectDot(on: Boolean, size: androidx.compose.ui.unit.Dp) {
 
 /** Shown instead of the title while items are selected: count (+size) on top, actions below */
 @Composable
-fun SelectionBar(count: Int, sizeText: String?, onClear: () -> Unit, onAll: (() -> Unit)?, actions: @Composable () -> Unit) {
+fun SelectionBar(count: Int, sizeText: String?, onClear: () -> Unit, onAll: (() -> Unit)?, pos: Int = Prefs.actPos, actions: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onClear) { Text("ביטול") }
@@ -478,10 +481,10 @@ fun SelectionBar(count: Int, sizeText: String?, onClear: () -> Unit, onAll: (() 
             }
             if (onAll != null) TextButton(onClick = onAll) { Text("בחירת הכל") }
         }
-        if (Prefs.actPos == 0) ActionsRow(actions)
+        if (pos == 0) ActionsRow(actions)
     }
     // "bottom" position: the actions are drawn by the host at the bottom of the screen
-    if (Prefs.actPos == 1) {
+    if (pos == 1) {
         val mine = remember { Any() }
         SideEffect { BottomActions.owner = mine; BottomActions.content = actions }
         DisposableEffect(Unit) { onDispose { if (BottomActions.owner === mine) { BottomActions.content = null; BottomActions.owner = null } } }
@@ -504,8 +507,10 @@ object BottomActions {
 @Composable
 fun BottomActionsHost(modifier: Modifier) {
     val c = BottomActions.content ?: return
-    Box(modifier.fillMaxWidth().shadow(12.dp).background(MaterialTheme.colorScheme.surface).navigationBarsPadding().padding(top = 6.dp, bottom = 4.dp)) {
-        ActionsRow(c)
+    // floating rounded bar, like Samsung's "My Files"
+    Box(modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Box(Modifier.fillMaxWidth().shadow(10.dp, RoundedCornerShape(30.dp)).clip(RoundedCornerShape(30.dp))
+            .background(MaterialTheme.colorScheme.surface).padding(vertical = 6.dp)) { ActionsRow(c) }
     }
 }
 
@@ -569,6 +574,9 @@ fun iconFor(emoji: String): androidx.compose.ui.graphics.vector.ImageVector? = w
     "💝" -> AppIcons.VolunteerActivism
     "📌" -> AppIcons.PushPin
     "📋" -> AppIcons.ContentCopy
+    "⋮" -> AppIcons.MoreVert
+    "📂" -> AppIcons.DriveFileMove
+    "📁" -> AppIcons.FolderCopy
     "✂️" -> AppIcons.ContentCut
     else -> null
 }
@@ -583,5 +591,86 @@ fun SoftChip(label: String, selected: Boolean, count: Int? = null, leading: andr
         if (leading != null) { Icon(leading, null, Modifier.size(18.dp), tint = fg); Spacer(Modifier.width(6.dp)) }
         Text(label, fontSize = 14.sp, color = fg, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
         if (count != null) { Spacer(Modifier.width(6.dp)); Text(fmtNum(count), fontSize = 12.sp, color = fg.copy(alpha = 0.7f)) }
+    }
+}
+
+
+/** One action in a selection bar */
+class ActItem(val key: String, val emoji: String, val label: String, val enabled: Boolean = true, val appIcon: String? = null, val onClick: () -> Unit)
+
+/**
+ * The actions in the user's order; the first [ActionSet.mainCount] are buttons in the bar,
+ * the rest open from "עוד" (like Samsung's My Files). 0 = all buttons in the bar.
+ */
+@Composable
+fun ActionItems(set: ActionSet, items: List<ActItem>) {
+    val byKey = items.associateBy { it.key }
+    val ordered = set.order().filter { it !in set.hidden() }.mapNotNull { byKey[it] }
+    val n = set.mainCount()
+    val main = if (n <= 0 || ordered.size <= n + 1) ordered else ordered.take(n)
+    val more = ordered.drop(main.size)
+    main.forEach { a -> BarAction(a.emoji, a.label, a.enabled, style = set.style(a.key), appIcon = a.appIcon, onClick = a.onClick) }
+    if (more.isNotEmpty()) Box {
+        var open by remember { mutableStateOf(false) }
+        BarAction("⋮", "עוד") { open = true }
+        DropdownMenu(open, { open = false }, shape = RoundedCornerShape(20.dp)) {
+            more.forEach { a ->
+                DropdownMenuItem(
+                    text = { Text(a.label, fontSize = 16.sp) },
+                    leadingIcon = { iconFor(a.emoji)?.let { Icon(it, null, Modifier.size(22.dp)) } ?: Text(a.emoji, fontSize = 18.sp) },
+                    enabled = a.enabled,
+                    onClick = { open = false; a.onClick() },
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Choose a destination folder (for "move to folder" / "copy to folder") */
+@Composable
+fun FolderPickerDialog(title: String, onDismiss: () -> Unit, onPick: (java.io.File) -> Unit) {
+    val ctx = LocalContext.current
+    var path by remember { mutableStateOf(listOf(FileRepo.root)) }
+    var newName by remember { mutableStateOf<String?>(null) }
+    val dirs = remember(path, newName) { (path.last().listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") } ?: emptyList()).sortedBy { it.name.lowercase() } }
+    androidx.compose.ui.window.Dialog(onDismiss) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 560.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surface).padding(vertical = 14.dp)) {
+            Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp))
+            // where am I
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+                path.forEachIndexed { i, d ->
+                    Text((if (i == 0) "אחסון פנימי" else d.name) + if (i < path.lastIndex) "  ›  " else "", fontSize = 13.sp,
+                        color = if (i == path.lastIndex) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.clickable { path = path.take(i + 1) })
+                }
+            }
+            if (path.size == 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FileRepo.quick().forEach { q -> SoftChip("${q.emoji} ${q.name}", false) { path = listOf(FileRepo.root) + generateSequence(q.dir) { it.parentFile }.takeWhile { it != FileRepo.root && it.absolutePath.length > FileRepo.root.absolutePath.length }.toList().reversed() } }
+            }
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f, fill = false)) {
+                if (dirs.isEmpty()) item { Text("אין כאן תיקיות", color = Muted, modifier = Modifier.padding(20.dp)) }
+                items(dirs.size) { i ->
+                    val d = dirs[i]
+                    Row(Modifier.fillMaxWidth().clickable { path = path + d }.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(AppIcons.FolderFilled, null, Modifier.size(24.dp), tint = Color(0xFFF5B400)); Spacer(Modifier.width(14.dp))
+                        Text(d.name, fontSize = 16.sp, maxLines = 1)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { newName = "" }) { Text("＋ תיקייה חדשה") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("ביטול") }
+                Button(onClick = { onPick(path.last()) }) { Text("לכאן") }
+            }
+        }
+    }
+    newName?.let {
+        NameDialog("תיקייה חדשה", "", onDismiss = { newName = null }) { n ->
+            val d = java.io.File(path.last(), n.trim())
+            if (n.isNotBlank() && (d.exists() || d.mkdirs())) path = path + d else toast(ctx, "לא ניתן ליצור תיקייה כאן")
+            newName = null
+        }
     }
 }

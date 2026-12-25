@@ -352,6 +352,7 @@ fun FilesScreen(act: MainActivity) {
     var sortMenu by remember { mutableStateOf(false) }
     var homeMenu by remember { mutableStateOf(false) }
     var cloudPick by remember { mutableStateOf(false) }
+    var folderPick by remember { mutableStateOf<Pair<Boolean, List<File>>?>(null) }   // (move?, files) → choose a folder
     val q = act.filesQuery.trim()
     val dir = act.filesPath.lastOrNull()
     val kind = act.filesKind
@@ -433,24 +434,24 @@ fun FilesScreen(act: MainActivity) {
                 fmtSize(ctx, files.sumOf { it.length() }) + if (dirs > 0) " + ${dirs} תיקיות" else "",
                 onClear = { selected = emptySet() },
                 onAll = { selected = shown.filter { Prefs.fSelectDirs || it.isFile }.map { it.absolutePath }.toSet() },
+                pos = FileActions.pos,
             ) {
-                for (k in FileActions.order()) {
-                    if (k in FileActions.hidden()) continue
-                    val st = FileActions.style(k)
-                    when (k) {
-                        "share" -> BarAction("📤", "שיתוף", style = st) { FileRepo.share(ctx, selFiles) }
-                        "quick" -> QuickShareAction(st) { pkg -> FileRepo.share(ctx, selFiles, pkg) }
-                        "cloud" -> BarAction("☁️", "לענן", style = st) { cloudPick = true }
-                        "copy" -> BarAction("📋", "העתקה", style = st) { act.clip = selFiles; act.clipMove = false; selected = emptySet(); toast(ctx, clipHint) }
-                        "move" -> BarAction("✂️", "העברה", style = st) { act.clip = selFiles; act.clipMove = true; selected = emptySet(); toast(ctx, clipHint) }
-                        "rename" -> BarAction("✏️", "שם", selFiles.size == 1, style = st) { renaming = selFiles.first() }
-                        "lock" -> BarAction("🔒", "לנעולה", files.isNotEmpty(), style = st) {
-                            val n = Vault.addFiles(ctx, files); selected = emptySet(); act.filesVersion++
-                            toast(ctx, if (n > 0) "$n קבצים עברו לתיקייה הנעולה" else "ההעברה נכשלה")
-                        }
-                        "delete" -> BarAction("🗑️", "מחיקה", style = st) { deleting = selFiles }
-                    }
-                }
+                val qt = quickTarget(ctx)
+                ActionItems(FileActions, listOfNotNull(
+                    ActItem("moveto", "📂", "העברה") { folderPick = true to selFiles },
+                    ActItem("copyto", "📁", "העתקה") { folderPick = false to selFiles },
+                    ActItem("share", "📤", "שיתוף") { FileRepo.share(ctx, selFiles) },
+                    ActItem("delete", "🗑️", "מחיקה") { deleting = selFiles },
+                    qt?.let { t -> ActItem("quick", "🟢", t.first, appIcon = t.second) { FileRepo.share(ctx, selFiles, t.second) } },
+                    ActItem("cloud", "☁️", "לענן") { cloudPick = true },
+                    ActItem("rename", "✏️", "שינוי שם", selFiles.size == 1) { renaming = selFiles.first() },
+                    ActItem("copy", "📋", "העתקה ללוח") { act.clip = selFiles; act.clipMove = false; selected = emptySet(); toast(ctx, clipHint) },
+                    ActItem("move", "✂️", "גזירה ללוח") { act.clip = selFiles; act.clipMove = true; selected = emptySet(); toast(ctx, clipHint) },
+                    ActItem("lock", "🔒", "העברה לתיקייה הנעולה", files.isNotEmpty()) {
+                        val n = Vault.addFiles(ctx, files); selected = emptySet(); act.filesVersion++
+                        toast(ctx, if (n > 0) "$n קבצים עברו לתיקייה הנעולה" else "ההעברה נכשלה")
+                    },
+                ))
             }
         } else when {
             q.isNotEmpty() -> TopBar("הקבצים שלי", "תוצאות חיפוש") { SettingsButton { settings = true } }
@@ -596,6 +597,16 @@ fun FilesScreen(act: MainActivity) {
     unpin?.let { qf ->
         ConfirmDialog("להסיר מגישה מהירה?", "\"${qf.title}\" תוסר מהמשבצות. התיקייה עצמה לא נמחקת.", "הסרה", onDismiss = { unpin = null }) {
             FileRepo.removeQuick(qf.dir); unpin = null
+        }
+    }
+    folderPick?.let { (move, items) ->
+        FolderPickerDialog(if (move) "העברה לתיקייה" else "העתקה לתיקייה", onDismiss = { folderPick = null }) { target ->
+            folderPick = null
+            scope.launch {
+                val n = withContext(Dispatchers.IO) { FileRepo.paste(ctx, items, target, move) }
+                toast(ctx, "${if (move) "הועברו" else "הועתקו"} $n פריטים ל\"${target.name.ifBlank { "אחסון" }}\"")
+                selected = emptySet(); act.filesVersion++
+            }
         }
     }
     if (cloudPick) CloudPickDialog(

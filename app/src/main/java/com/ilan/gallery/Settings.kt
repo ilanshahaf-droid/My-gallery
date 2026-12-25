@@ -177,8 +177,11 @@ object Prefs {
     var fRecentDesc by PBool("f_recent_desc", true)
     var calNames by PBool("cal_names", true)
     var favAlbum by PLong("fav_album", -1L)
-    var fActOrder by PStr("f_act_order", "")
-    var fActHidden by PStr("f_act_hidden", "")
+    var fActOrder by PStr("f_act_order2", "")   // new key: the files actions got a new default order
+    var fActMain by PInt("f_act_main", 4)
+    var fActPos by PInt("f_act_pos", 1)
+    var actMain by PInt("act_main", 0)
+    var fActHidden by PStr("f_act_hidden2", "")
     var fActStyles by PStr("f_act_styles", "")
     var actOrder by PStr("act_order", "")        // order of the actions after selecting photos
     var actHidden by PStr("act_hidden", "")
@@ -735,7 +738,7 @@ fun FilesSettings(onDismiss: () -> Unit) {
                 var fa by remember { mutableStateOf(false) }
                 SetSection("פעולות אחרי בחירה") {
                     SetLink("סדר, מראה ומיקום של הפעולות", "${FileActions.order().count { it !in FileActions.hidden() }} פעולות · " +
-                        (if (Prefs.actPos == 0) "למעלה" else "למטה"), divider = false) { fa = true }
+                        (if (FileActions.pos == 0) "למעלה" else "סרגל צף למטה"), divider = false) { fa = true }
                 }
                 if (fa) SelActionsSheet(FileActions, "פעולות אחרי בחירת קבצים") { fa = false }
             },
@@ -872,7 +875,15 @@ class ActionSet(
     private val getOrder: () -> String, private val setOrder: (String) -> Unit,
     private val getHidden: () -> String, private val setHidden: (String) -> Unit,
     private val getStyles: () -> String, private val setStyles: (String) -> Unit,
+    private val getMain: () -> Int = { 0 }, private val setMain: (Int) -> Unit = {},
+    private val getPos: () -> Int = { Prefs.actPos }, private val setPos: (Int) -> Unit = { Prefs.actPos = it },
 ) {
+    /** how many actions are buttons in the bar; the rest are under "עוד" (0 = all) */
+    fun mainCount() = getMain()
+    fun setMainCount(n: Int) = setMain(n)
+    var pos: Int
+        get() = getPos()
+        set(v) = setPos(v)
     fun order(): List<String> {
         val saved = getOrder().split(',').filter { it in all.keys }.distinct()
         return saved + all.keys.filter { it !in saved }
@@ -895,21 +906,25 @@ val SelActions = ActionSet(
         "fav" to ("❤️" to "מועדף"), "lock" to ("🔒" to "לנעולה"), "delete" to ("🗑️" to "מחיקה"),
     ),
     { Prefs.actOrder }, { Prefs.actOrder = it }, { Prefs.actHidden }, { Prefs.actHidden = it }, { Prefs.actStyles }, { Prefs.actStyles = it },
+    { Prefs.actMain }, { Prefs.actMain = it },
 )
 
 val FileActions = ActionSet(
     linkedMapOf(
-        "share" to ("📤" to "שיתוף"), "quick" to ("🟢" to "שיתוף מהיר"), "cloud" to ("☁️" to "לענן"),
-        "copy" to ("📋" to "העתקה"), "move" to ("✂️" to "העברה"), "rename" to ("✏️" to "שם"),
-        "lock" to ("🔒" to "לנעולה"), "delete" to ("🗑️" to "מחיקה"),
+        "moveto" to ("📂" to "העברה"), "copyto" to ("📁" to "העתקה"), "share" to ("📤" to "שיתוף"), "delete" to ("🗑️" to "מחיקה"),
+        "quick" to ("🟢" to "שיתוף מהיר"), "cloud" to ("☁️" to "לענן"), "rename" to ("✏️" to "שינוי שם"),
+        "copy" to ("📋" to "העתקה ללוח"), "move" to ("✂️" to "גזירה ללוח"), "lock" to ("🔒" to "העברה לתיקייה הנעולה"),
     ),
     { Prefs.fActOrder }, { Prefs.fActOrder = it }, { Prefs.fActHidden }, { Prefs.fActHidden = it }, { Prefs.fActStyles }, { Prefs.fActStyles = it },
+    { Prefs.fActMain }, { Prefs.fActMain = it }, { Prefs.fActPos }, { Prefs.fActPos = it },
 )
 
 @Composable
 fun SelActionsSheet(set: ActionSet = SelActions, title: String = "פעולות אחרי בחירה", onDismiss: () -> Unit) = SettingsSheet(title, onDismiss) {
-    SetSection("מראה ומיקום", footer = "גודל, שמות ומיקום משותפים לגלריה ולקבצים.") {
-        SetPick("מיקום הפעולות", listOf("למעלה, מתחת למספר הנבחרים", "למטה, בתחתית המסך"), Prefs.actPos) { Prefs.actPos = it }
+    SetSection("מראה ומיקום", footer = "גודל האייקונים והשמות משותפים לגלריה ולקבצים.") {
+        SetPick("מיקום הפעולות", listOf("למעלה, מתחת למספר הנבחרים", "למטה, בסרגל צף"), set.pos) { set.pos = it }
+        SetPick("כפתורים בסרגל (השאר תחת \"עוד\")", listOf("הכל בסרגל", "3", "4", "5", "6"),
+            when (set.mainCount()) { 3 -> 1; 4 -> 2; 5 -> 3; 6 -> 4; else -> 0 }) { set.setMainCount(listOf(0, 3, 4, 5, 6)[it]) }
         SetPick("גודל האייקונים", listOf("קטן", "בינוני", "גדול"), Prefs.actSize) { Prefs.actSize = it }
         SetSwitch("שם מתחת לכל אייקון", checked = Prefs.actLabels, divider = false) { Prefs.actLabels = it }
     }
@@ -917,17 +932,14 @@ fun SelActionsSheet(set: ActionSet = SelActions, title: String = "פעולות �
     SetSection("תצוגה מקדימה") {
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)) {
-                set.order().filter { it !in set.hidden() }.forEach { k ->
-                    val (e, n) = set.all[k]!!
-                    BarAction(e, n, style = set.style(k), appIcon = if (k == "quick") "com.whatsapp" else null) {}
-                }
+                ActionItems(set, set.all.map { (k, v) -> ActItem(k, v.first, v.second, appIcon = if (k == "quick") "com.whatsapp" else null) {} })
             }
         }
     }
     val order = set.order()
     val hidden = set.hidden()
     var stylePick by remember { mutableStateOf<String?>(null) }
-    SetSection("סדר, הצגה ומראה לכל פעולה", footer = "החצים מזיזים פעולה. המתג מציג או מסתיר אותה. לחיצה על המראה מחליפה בין אייקון, אימוג'י וטקסט בלבד.") {
+    SetSection("סדר, הצגה ומראה לכל פעולה", footer = "החצים מזיזים פעולה; הראשונות מופיעות בסרגל והשאר תחת \"עוד\". המתג מציג או מסתיר. לחיצה על המראה מחליפה בין אייקון, אימוג'י וטקסט בלבד.") {
         order.forEachIndexed { i, k ->
             val (e, n) = set.all[k]!!
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -946,7 +958,8 @@ fun SelActionsSheet(set: ActionSet = SelActions, title: String = "פעולות �
     }
     SetSection(null) {
         SetLink("החזרת ברירת המחדל", divider = false) {
-            set.reset(); Prefs.actSize = 1; Prefs.actLabels = true; Prefs.actPos = 0
+            set.reset(); Prefs.actSize = 1; Prefs.actLabels = true; set.pos = if (set === FileActions) 1 else 0
+            set.setMainCount(if (set === FileActions) 4 else 0)
         }
     }
     stylePick?.let { k ->

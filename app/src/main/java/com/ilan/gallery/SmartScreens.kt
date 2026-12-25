@@ -82,24 +82,21 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     extra()
     val hasSeder = remember { SederYom.installed(ctx) }
     val allFav = sel.isNotEmpty() && sel.all { Favorites.isFav(it.id) }
-    // order, visibility and look come from the settings ("פעולות אחרי בחירה")
-    for (k in SelActions.order()) {
-        if (k in SelActions.hidden()) continue
-        val st = SelActions.style(k)
-        when (k) {
-            "cloud" -> BarAction("☁️", "לענן", style = st) { cloudPick = true }
-            "album" -> BarAction("📚", "לאלבום", style = st) { album = true }
-            "share" -> BarAction("📤", "שיתוף", style = st) { shareMedia(ctx, sel) }
-            "quick" -> QuickShareAction(st) { pkg -> shareMedia(ctx, sel, pkg) }
-            "memories" -> BarAction("💝", "לזכרונות", style = st) { memories = true }
-            "seder" -> if (hasSeder) BarAction("🗂️", "לסדר יום", style = st) { sederYom = true }
-            "fav" -> BarAction(if (allFav) "🤍" else "❤️", if (allFav) "הסרה ממועדפים" else "מועדף", style = st) {
-                favScope.launch { val added = Favorites.toggle(ctx, sel.map { it.id }); toast(ctx, if (added) "נוסף למועדפים" else "הוסר מהמועדפים"); onClear() }
-            }
-            "lock" -> BarAction("🔒", "לנעולה", style = st) { lockAsk = true }
-            "delete" -> BarAction("🗑️", "מחיקה", style = st) { act.trash(sel) { onClear() } }
-        }
-    }
+    // order, visibility, look and the "עוד" menu come from the settings ("פעולות אחרי בחירה")
+    val qt = quickTarget(ctx)
+    ActionItems(SelActions, listOfNotNull(
+        ActItem("cloud", "☁️", "לענן") { cloudPick = true },
+        ActItem("album", "📚", "לאלבום") { album = true },
+        ActItem("share", "📤", "שיתוף") { shareMedia(ctx, sel) },
+        qt?.let { t -> ActItem("quick", "🟢", t.first, appIcon = t.second) { shareMedia(ctx, sel, t.second) } },
+        ActItem("memories", "💝", "לזכרונות") { memories = true },
+        if (hasSeder) ActItem("seder", "🗂️", "לסדר יום") { sederYom = true } else null,
+        ActItem("fav", if (allFav) "🤍" else "❤️", if (allFav) "הסרה ממועדפים" else "מועדף") {
+            favScope.launch { val added = Favorites.toggle(ctx, sel.map { it.id }); toast(ctx, if (added) "נוסף למועדפים" else "הוסר מהמועדפים"); onClear() }
+        },
+        ActItem("lock", "🔒", "לנעולה") { lockAsk = true },
+        ActItem("delete", "🗑️", "מחיקה") { act.trash(sel) { onClear() } },
+    ))
     if (album) AddToAlbumDialog(sel.map { it.id }) { album = false; onClear() }
     if (memories) MemoriesDialog(act, sel) { memories = false; onClear() }
     if (cloudPick) CloudPickDialog(
