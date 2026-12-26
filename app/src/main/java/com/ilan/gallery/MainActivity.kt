@@ -257,13 +257,18 @@ class MainActivity : ComponentActivity() {
         msGotRedirect = true
         val code = d.getQueryParameter("code")
         val err = d.getQueryParameter("error_description") ?: d.getQueryParameter("error")
+        intent.data = null   // handle once
         if (code == null || d.getQueryParameter("state") != MsAuth.state) {
-            if (err != null) toast(this, "OneDrive: ${err.take(140)}")
+            toast(this, "OneDrive: " + (err?.take(140) ?: "ההתחברות פגה — נסה שוב"))
             msWait?.complete(null); msWait = null; return
         }
         lifecycleScope.launch {
             val j = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { try { MsAuth.exchange(code) } catch (e: Exception) { null } }
-            if (j != null && j.has("access_token")) { saveMs(j); msWait?.complete(msAccess) }
+            if (j != null && j.has("access_token")) {
+                saveMs(j); MsAuth.state = null
+                if (msWait != null) msWait?.complete(msAccess)
+                else { toast(this@MainActivity, "מחובר ל-OneDrive"); refreshAbout(CloudKind.ONEDRIVE); openCloud(CloudKind.ONEDRIVE) }
+            }
             else {
                 toast(this@MainActivity, "ההתחברות ל-OneDrive נכשלה" + (j?.optString("error_description")?.take(120)?.let { ": $it" } ?: ""))
                 msWait?.complete(null)
@@ -562,6 +567,7 @@ class MainActivity : ComponentActivity() {
         checkPerms()
         if (!hasMedia) requestMedia()
         handleLink(intent)
+        handleMsRedirect(intent)   // the app may have been restarted while the browser was open
         setContent {
             AppTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { Root(this) }
@@ -573,7 +579,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (msTabOpen) {   // came back from the browser without a sign-in result
             msTabOpen = false
-            lifecycleScope.launch { kotlinx.coroutines.delay(1500); if (!msGotRedirect) { msWait?.complete(null); msWait = null } }
+            lifecycleScope.launch {
+                kotlinx.coroutines.delay(2500)
+                if (!msGotRedirect) { toast(this@MainActivity, "OneDrive: לא התקבלה תשובה מ-Microsoft"); msWait?.complete(null); msWait = null }
+            }
         }
         resumeTick++
         checkPerms()

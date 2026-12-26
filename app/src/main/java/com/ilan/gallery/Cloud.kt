@@ -152,8 +152,13 @@ object MsAuth {
     const val REDIRECT = "msauth://com.ilan.gallery/dKm37wR8aNYc75cR6A2HBFHa8As%3D"   // signature hash of the private release key
     private const val BASE = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
     private const val SCOPES = "Files.ReadWrite offline_access User.Read"
-    var verifier: String? = null
-    var state: String? = null
+    // kept on disk: Android may close the app while the browser is open, and the answer must still match
+    var verifier: String?
+        get() = Prefs.sp.getString("ms_pkce_v", null)
+        set(v) { Prefs.sp.edit().putString("ms_pkce_v", v).commit() }
+    var state: String?
+        get() = Prefs.sp.getString("ms_pkce_s", null)
+        set(v) { Prefs.sp.edit().putString("ms_pkce_s", v).commit() }
 
     private fun rnd(n: Int): String {
         val b = ByteArray(n); java.security.SecureRandom().nextBytes(b)
