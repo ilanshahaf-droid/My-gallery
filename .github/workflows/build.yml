@@ -17,8 +17,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.13
-      - name: Build app
-        run: gradle :app:assembleRelease --no-daemon
+      - name: Build app (signed with the private release key)
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$RELEASE_KEYSTORE_B64" ] || [ -z "$RELEASE_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing secrets RELEASE_KEYSTORE_B64 / RELEASE_KEYSTORE_PASSWORD (Settings → Secrets and variables → Actions)"; exit 1
+          fi
+          echo "$RELEASE_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          export RELEASE_KEYSTORE_FILE="$RUNNER_TEMP/release.p12"
+          gradle :app:assembleRelease --no-daemon
+          rm -f "$RUNNER_TEMP/release.p12"
       - name: Publish APK to the 'latest' release (fixed download link)
         env:
           GH_TOKEN: ${{ github.token }}

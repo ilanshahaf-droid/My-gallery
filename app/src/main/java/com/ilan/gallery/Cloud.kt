@@ -149,7 +149,7 @@ fun authImage(ctx: Context, req: Pair<String, Map<String, String>>?): ImageReque
 /** Microsoft sign-in for OneDrive (OAuth 2 + PKCE, personal accounts) */
 object MsAuth {
     const val CLIENT_ID = "dcc08aa2-d471-4714-8e23-6bcb30f053b6"
-    const val REDIRECT = "msauth://com.ilan.gallery/AyrY9JwguRScGAUlIUrgtVRKOmM%3D"
+    const val REDIRECT = "msauth://com.ilan.gallery/dKm37wR8aNYc75cR6A2HBFHa8As%3D"   // signature hash of the private release key
     private const val BASE = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
     private const val SCOPES = "Files.ReadWrite offline_access User.Read"
     var verifier: String? = null

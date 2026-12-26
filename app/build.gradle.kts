@@ -12,14 +12,22 @@ android {
         applicationId = "com.ilan.gallery"
         minSdk = 30
         targetSdk = 36
-        versionCode = 42
-        versionName = "1.28.0"
+        versionCode = 43
+        versionName = "1.29.0"
         // phones only (arm64) — keeps the APK small
         ndk { abiFilters += "arm64-v8a" }
     }
 
     // Fixed keystore so every CI build has the same signature (updates install over the old version)
     signingConfigs {
+        // Private release key: CI writes it from the GitHub secret RELEASE_KEYSTORE_B64 (never stored in the repo);
+        // its password is the secret RELEASE_KEYSTORE_PASSWORD.
+        create("release") {
+            storeFile = file(System.getenv("RELEASE_KEYSTORE_FILE") ?: "release-keystore.p12")
+            storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD") ?: ""
+            keyAlias = "galleryplus"
+            keyPassword = System.getenv("RELEASE_KEYSTORE_PASSWORD") ?: ""
+        }
         getByName("debug") {
             storeFile = file("debug.keystore")
             storePassword = "android"
@@ -36,7 +44,9 @@ android {
             // separate, planned step.
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            // CI: private key; a local build without the secret falls back to the old shared key
+            signingConfig = if (System.getenv("RELEASE_KEYSTORE_PASSWORD").isNullOrEmpty()) signingConfigs.getByName("debug")
+                else signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
