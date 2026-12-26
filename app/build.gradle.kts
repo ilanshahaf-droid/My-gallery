@@ -6,14 +6,14 @@ plugins {
 
 android {
     namespace = "com.ilan.gallery"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.ilan.gallery"
         minSdk = 30
-        targetSdk = 35
-        versionCode = 41
-        versionName = "1.27.1"
+        targetSdk = 36
+        versionCode = 42
+        versionName = "1.28.0"
         // phones only (arm64) — keeps the APK small
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -65,8 +65,9 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.work:work-runtime-ktx:2.10.5")
     // image loading (photos + video frames)
-    implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("io.coil-kt:coil-video:2.7.0")
+    implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("io.coil-kt.coil3:coil-video:3.3.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")   // Drive / OneDrive thumbnails over https
     implementation("androidx.media3:media3-transformer:1.8.0")
     implementation("androidx.media3:media3-common:1.8.0")
     implementation("androidx.media3:media3-effect:1.8.0")

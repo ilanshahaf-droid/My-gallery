@@ -727,7 +727,7 @@ fun CropRegionDialog(m: MediaItem, onDismiss: () -> Unit, onPick: (Rect?) -> Uni
                 val w = min(boxW, boxH * aspect); val h = w / aspect
                 val wDp = with(density) { w.toDp() }; val hDp = with(density) { h.toDp() }
                 Box(Modifier.size(wDp, hDp)) {
-                    coil.compose.AsyncImage(
+                    coil3.compose.AsyncImage(
                         model = m.uri, contentDescription = null,
                         contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
                         modifier = Modifier.fillMaxSize(),

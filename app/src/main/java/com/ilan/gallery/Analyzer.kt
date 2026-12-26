@@ -8,9 +8,11 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import coil.ImageLoader
-import coil.ImageLoaderFactory
-import coil.decode.VideoFrameDecoder
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.PlatformContext
+import coil3.request.crossfade
+import coil3.video.VideoFrameDecoder
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
@@ -25,7 +27,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-class GalleryApp : Application(), ImageLoaderFactory {
+class GalleryApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
@@ -33,7 +35,7 @@ class GalleryApp : Application(), ImageLoaderFactory {
         Thread { try { Vault.migrate(this) } catch (_: Exception) {} }.start()
     }
 
-    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+    override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
         .components { add(VideoFrameDecoder.Factory()) }
         .crossfade(true)
         .build()

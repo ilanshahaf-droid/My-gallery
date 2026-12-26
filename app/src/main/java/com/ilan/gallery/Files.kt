@@ -807,8 +807,8 @@ private fun RecentStrip(recent: List<File>, onOpen: (File) -> Unit, onAll: () ->
                         .background(MaterialTheme.colorScheme.surfaceVariant).clickable { onOpen(f) }) {
                         val t = typeOf(f)
                         if (t == 3 || t == 4) {
-                            coil.compose.AsyncImage(
-                                model = coil.request.ImageRequest.Builder(LocalContext.current).data(f).size(300).build(),
+                            coil3.compose.AsyncImage(
+                                model = coil3.request.ImageRequest.Builder(LocalContext.current).data(f).size(300).build(),
                                 contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize(),
                             )
                         } else Text(emojiFor(f), fontSize = 34.sp, modifier = Modifier.align(Alignment.Center).padding(bottom = 16.dp))

@@ -1,5 +1,6 @@
 package com.ilan.gallery
 
+import coil3.network.httpHeaders
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -74,8 +75,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -141,9 +142,8 @@ fun CloudIcon(k: CloudKind, size: androidx.compose.ui.unit.Dp) {
 
 fun authImage(ctx: Context, req: Pair<String, Map<String, String>>?): ImageRequest? {
     req ?: return null
-    val b = ImageRequest.Builder(ctx).data(req.first)
-    req.second.forEach { (k, v) -> b.addHeader(k, v) }
-    return b.build()
+    val h = coil3.network.NetworkHeaders.Builder().apply { req.second.forEach { (k, v) -> set(k, v) } }.build()
+    return ImageRequest.Builder(ctx).data(req.first).httpHeaders(h).build()
 }
 
 /** Microsoft sign-in for OneDrive (OAuth 2 + PKCE, personal accounts) */
