@@ -236,6 +236,7 @@ class MainActivity : ComponentActivity() {
             if (j != null && j.has("access_token")) { saveMs(j); return msAccess }
         }
         if (!interactive) return null
+        msWait?.let { return it.await() }   // a sign-in is already open — wait for it instead of opening another
         val wait = kotlinx.coroutines.CompletableDeferred<String?>()
         msWait = wait
         val url = android.net.Uri.parse(MsAuth.authUrl())
@@ -258,14 +259,16 @@ class MainActivity : ComponentActivity() {
         val code = d.getQueryParameter("code")
         val err = d.getQueryParameter("error_description") ?: d.getQueryParameter("error")
         intent.data = null   // handle once
-        if (code == null || d.getQueryParameter("state") != MsAuth.state) {
-            toast(this, "OneDrive: " + (err?.take(140) ?: "ההתחברות פגה — נסה שוב"))
+        val st = d.getQueryParameter("state")
+        val verifier = MsAuth.verifierFor(st)
+        if (code == null || verifier == null) {
+            toast(this, "OneDrive: " + (err?.take(140) ?: if (code == null) "לא התקבל קוד מ-Microsoft" else "ההתחברות פגה — נסה שוב"))
             msWait?.complete(null); msWait = null; return
         }
         lifecycleScope.launch {
-            val j = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { try { MsAuth.exchange(code) } catch (e: Exception) { null } }
+            val j = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { try { MsAuth.exchange(code, verifier) } catch (e: Exception) { null } }
             if (j != null && j.has("access_token")) {
-                saveMs(j); MsAuth.state = null
+                saveMs(j); MsAuth.forget(st)
                 if (msWait != null) msWait?.complete(msAccess)
                 else { toast(this@MainActivity, "מחובר ל-OneDrive"); refreshAbout(CloudKind.ONEDRIVE); openCloud(CloudKind.ONEDRIVE) }
             }

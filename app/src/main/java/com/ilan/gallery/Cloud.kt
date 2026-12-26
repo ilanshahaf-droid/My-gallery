@@ -153,12 +153,17 @@ object MsAuth {
     private const val BASE = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
     private const val SCOPES = "Files.ReadWrite offline_access User.Read"
     // kept on disk: Android may close the app while the browser is open, and the answer must still match
-    var verifier: String?
-        get() = Prefs.sp.getString("ms_pkce_v", null)
-        set(v) { Prefs.sp.edit().putString("ms_pkce_v", v).commit() }
-    var state: String?
-        get() = Prefs.sp.getString("ms_pkce_s", null)
-        set(v) { Prefs.sp.edit().putString("ms_pkce_s", v).commit() }
+    // every sign-in attempt keeps its own state → verifier, so an answer to an earlier tab still works
+    private fun pending(): MutableMap<String, String> {
+        val j = try { JSONObject(Prefs.sp.getString("ms_pkce", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        return j.keys().asSequence().associateWith { j.getString(it) }.toMutableMap()
+    }
+    private fun savePending(m: Map<String, String>) {
+        val j = JSONObject(); m.entries.toList().takeLast(5).forEach { (k, v) -> j.put(k, v) }
+        Prefs.sp.edit().putString("ms_pkce", j.toString()).commit()
+    }
+    fun verifierFor(state: String?): String? = state?.let { pending()[it] }
+    fun forget(state: String?) { if (state != null) savePending(pending().apply { remove(state) }) }
 
     private fun rnd(n: Int): String {
         val b = ByteArray(n); java.security.SecureRandom().nextBytes(b)
@@ -167,8 +172,9 @@ object MsAuth {
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     fun authUrl(): String {
-        val v = rnd(48); verifier = v
-        val st = rnd(16); state = st
+        val v = rnd(48)
+        val st = rnd(16)
+        savePending(pending().apply { put(st, v) })
         val challenge = android.util.Base64.encodeToString(
             java.security.MessageDigest.getInstance("SHA-256").digest(v.toByteArray()),
             android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
@@ -186,9 +192,9 @@ object MsAuth {
         return JSONObject(stream?.bufferedReader()?.readText() ?: "{}")
     }
 
-    fun exchange(code: String): JSONObject = post(
+    fun exchange(code: String, verifier: String): JSONObject = post(
         "client_id=$CLIENT_ID&grant_type=authorization_code&code=${enc(code)}&redirect_uri=${enc(REDIRECT)}" +
-            "&code_verifier=${enc(verifier ?: "")}&scope=${enc(SCOPES)}")
+            "&code_verifier=${enc(verifier)}&scope=${enc(SCOPES)}")
 
     fun refresh(rt: String): JSONObject = post(
         "client_id=$CLIENT_ID&grant_type=refresh_token&refresh_token=${enc(rt)}&scope=${enc(SCOPES)}")
