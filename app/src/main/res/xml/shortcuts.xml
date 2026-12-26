@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="onthisday"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_today"
+        android:shortcutShortLabel="@string/shortcut_today"
+        android:shortcutLongLabel="@string/shortcut_today_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.ilan.gallery"
+            android:targetClass="com.ilan.gallery.MainActivity">
+            <extra android:name="open" android:value="onthisday" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="trash"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_trash"
+        android:shortcutShortLabel="@string/shortcut_trash"
+        android:shortcutLongLabel="@string/shortcut_trash_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.ilan.gallery"
+            android:targetClass="com.ilan.gallery.MainActivity">
+            <extra android:name="open" android:value="trash" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="search"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutShortLabel="@string/shortcut_search"
+        android:shortcutLongLabel="@string/shortcut_search_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.ilan.gallery"
+            android:targetClass="com.ilan.gallery.MainActivity">
+            <extra android:name="open" android:value="search" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="vault"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_vault"
+        android:shortcutShortLabel="@string/shortcut_vault"
+        android:shortcutLongLabel="@string/shortcut_vault_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.ilan.gallery"
+            android:targetClass="com.ilan.gallery.MainActivity">
+            <extra android:name="open" android:value="vault" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>

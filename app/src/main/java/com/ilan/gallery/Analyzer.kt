@@ -29,6 +29,8 @@ class GalleryApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        // Stage 2: encrypt any pre-stage-2 vault files in the background
+        Thread { try { Vault.migrate(this) } catch (_: Exception) {} }.start()
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
@@ -57,8 +59,17 @@ class AnalyzeWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             val n = androidx.core.app.NotificationCompat.Builder(applicationContext, "sort")
                 .setSmallIcon(android.R.drawable.ic_menu_gallery).setContentTitle("ממיין תמונות בטלפון").setContentText(text)
                 .setOngoing(true).setSilent(true).build()
-            setForeground(androidx.work.ForegroundInfo(7, n,
-                if (android.os.Build.VERSION.SDK_INT >= 29) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0))
+            // On-device ML analysis of photos: mediaProcessing on API 35+ (the
+            // type Android 15 expects for this, without the dataSync quota),
+            // dataSync on older versions where mediaProcessing does not exist.
+            val fgsType = when {
+                android.os.Build.VERSION.SDK_INT >= 35 ->
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+                android.os.Build.VERSION.SDK_INT >= 29 ->
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                else -> 0
+            }
+            setForeground(androidx.work.ForegroundInfo(7, n, fgsType))
         } catch (_: Throwable) {}
     }
 

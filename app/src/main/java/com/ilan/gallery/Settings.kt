@@ -106,6 +106,35 @@ private class PStr(private val key: String, private val def: String) : ReadWrite
     }
 }
 
+/**
+ * Stage 2: a cloud refresh token, stored AES-GCM-encrypted (KeyStore key)
+ * under "<key>_enc". The plaintext key only ever exists before migration
+ * (see Prefs.init) and is removed there. If decryption ever fails (key
+ * gone/corrupted) the value reads as empty — a clean sign-out, no crash —
+ * and the dead ciphertext is dropped. A new token is never written in
+ * plaintext, even if encryption itself fails; it then lives in memory
+ * for this session only and the user signs in again next launch.
+ */
+private class PSecret(private val key: String) : ReadWriteProperty<Any?, String> {
+    private var st: MutableState<String>? = null
+    private fun load(): String {
+        val enc = Prefs.sp.getString(key + "_enc", null) ?: return ""
+        val plain = AppCrypto.decryptString(AppCrypto.TOKENS, enc)
+        if (plain == null) Prefs.sp.edit().remove(key + "_enc").apply()
+        return plain ?: ""
+    }
+    private fun s() = st ?: mutableStateOf(load()).also { st = it }
+    override fun getValue(thisRef: Any?, property: KProperty<*>) = s().value
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: String) {
+        s().value = value
+        val e = Prefs.sp.edit().remove(key)
+        if (value.isEmpty()) e.remove(key + "_enc")
+        else try { e.putString(key + "_enc", AppCrypto.encryptString(AppCrypto.TOKENS, value)) }
+        catch (_: Exception) { e.remove(key + "_enc") }
+        e.apply()
+    }
+}
+
 val Accents = listOf(
     Color(0xFF4F6FE8), Color(0xFF1E9E74), Color(0xFF8E4FE0),
     Color(0xFFE0654F), Color(0xFFD6457A), Color(0xFF3D7FA3), Color(0xFF55606E),
@@ -143,7 +172,40 @@ fun appLabel(ctx: Context, pkg: String): String = try {
 
 object Prefs {
     lateinit var sp: SharedPreferences
-    fun init(ctx: Context) { sp = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    fun init(ctx: Context) {
+        sp = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        migrateSecrets()
+    }
+
+    /**
+     * Stage 2 one-time migration: pre-stage-2 refresh tokens sat in
+     * plaintext under "od_refresh"/"mem_refresh". Encrypt them in place
+     * and remove the plaintext (commit, so it is gone from disk before
+     * anything else runs). If encryption fails the plaintext stays and
+     * migration retries next launch — losing the connection silently
+     * would be worse. An encrypted value that no longer decrypts means
+     * the key is gone: sign that account out cleanly instead of looping.
+     */
+    private fun migrateSecrets() {
+        for (key in listOf("od_refresh", "mem_refresh")) {
+            val plain = sp.getString(key, null)
+            if (!plain.isNullOrEmpty() && sp.getString(key + "_enc", null) == null) {
+                try {
+                    sp.edit().putString(key + "_enc", AppCrypto.encryptString(AppCrypto.TOKENS, plain))
+                        .remove(key).commit()
+                } catch (_: Exception) { /* retry next launch */ }
+            } else if (plain != null) {
+                sp.edit().remove(key).commit()
+            }
+            val enc = sp.getString(key + "_enc", null)
+            if (enc != null && AppCrypto.decryptString(AppCrypto.TOKENS, enc) == null) {
+                val e = sp.edit().remove(key + "_enc")
+                if (key == "od_refresh") e.putBoolean("od_connected", false)
+                else e.remove("mem_email").remove("mem_uid")
+                e.commit()
+            }
+        }
+    }
 
     // general
     var theme by PInt("theme", 0)              // 0 system, 1 light, 2 dark
@@ -190,6 +252,7 @@ object Prefs {
     var actLabels by PBool("act_labels", true)
     var actPos by PInt("act_pos", 0)             // 0 top, 1 bottom of the screen          // trips named after diary events
     var cleanupMonthly by PBool("cleanup_monthly", true)
+    var onThisDayNotify by PBool("onthisday_notify", false)  // morning memories reminder, off by default
     var gpAuto by PBool("gp_auto", false)        // new albums go to Google Photos automatically
     var gpSince by PLong("gp_since", 0L)         // albums with a bigger id count as "new"
     var gpUpdate by PBool("gp_update", true)     // keep synced albums up to date
@@ -212,6 +275,10 @@ object Prefs {
     var fHidden by PBool("f_hidden", false)
     var fFoldersFirst by PBool("f_folders_first", true)
     var fSort by PInt("f_sort", 0)             // 0 name, 1 date, 2 size, 3 type
+    var trashSort by PInt("trash_sort", 0)     // recycle-bin sort, see TrashScreen
+    var trashView by PInt("trash_view", 0)     // 0 = gallery grid, 1 = list
+    var slideSecs by PInt("slide_secs", 5)     // slideshow interval, seconds
+    var placesTiles by PBool("places_tiles", false)  // OSM map tiles, off by default (privacy)
     var fDesc by PBool("f_desc", false)
     var fSelectDirs by PBool("f_select_dirs", true)
     var fZip by PBool("f_zip", false)
@@ -233,9 +300,9 @@ object Prefs {
     var odConnected by PBool("od_connected", false)
     var odEmail by PStr("od_email", "")
     var odFree by PStr("od_free", "")
-    var odRefresh by PStr("od_refresh", "")
+    var odRefresh by PSecret("od_refresh")
     // "הזכרונות שלנו" connection
-    var memRefresh by PStr("mem_refresh", "")
+    var memRefresh by PSecret("mem_refresh")
     var memEmail by PStr("mem_email", "")
     var memUid by PStr("mem_uid", "")
 
@@ -416,12 +483,29 @@ private fun SharingSection(withZip: Boolean = false) = SetSection("שיתוף", 
 private fun AboutSection(extra: @Composable () -> Unit = {}) {
     val ctx = LocalContext.current
     val version = remember { try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { "" } }
+    var privacy by remember { mutableStateOf(false) }
+    if (privacy) AlertDialog(
+        onDismissRequest = { privacy = false },
+        title = { Text("איפה המידע שלי?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "• המיון (אנשים, מסמכים, טקסט מהתמונות) נעשה בטלפון. התוצאות — טקסט OCR, מיקומי GPS, וקטורי פנים ושמות אנשים — נשמרות במסד נתונים מקומי בטלפון, שאינו נכנס לגיבוי הענן של הטלפון ואינו עובר למכשיר אחר.\n\n" +
+                    "• שמות מקומות: כדי להפוך קואורדינטות לשם מקום, הקואורדינטות נשלחות לשירות המיקום של מערכת הטלפון (Geocoder) — התמונה עצמה לא נשלחת.\n\n" +
+                    "• שמות מהיומן: אם אישרת גישה ליומן, כותרות אירועים נקראות כדי לתת שם לטיולים ונשמרות רק בטלפון.\n\n" +
+                    "• התיקייה הנעולה וטוקני הענן מוצפנים בטלפון ואינם נכנסים לגיבוי.\n\n" +
+                    "• תמונות יוצאות מהטלפון רק כשאתה בוחר: שיתוף, או העלאה לענן שחיברת (Drive, OneDrive, Google Photos, 'הזכרונות שלנו').",
+                    fontSize = 14.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = { privacy = false }) { Text("סגירה") } },
+    )
     SetSection("פרטיות") {
         extra()
         SetLink("הרשאות", sub = "גישה לתמונות, לקבצים ועוד — בהגדרות הטלפון") {
             ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}")))
         }
-        SetLink("איפה המידע שלי?", sub = "המיון, האלבומים וההגדרות נשמרים בטלפון בלבד. שום תמונה לא נשלחת החוצה.", divider = false) {}
+        SetLink("איפה המידע שלי?", sub = "מה נשמר בטלפון, מה יוצא לשירות המערכת, ומה מגובה", divider = false) { privacy = true }
     }
     SetSection(null) { SetLink("אודות 'התמונות והקבצים שלי'", "גרסה $version", divider = false) {} }
 }
@@ -493,6 +577,15 @@ fun GallerySettings(onDismiss: () -> Unit) {
                     SetSwitch("רטט כשמתחילים לבחור", checked = Prefs.haptic, divider = false) { Prefs.haptic = it }
                 }
                 SharingSection()
+            },
+            SetCat("💾", "גיבוי ונתונים", "ייצוא וייבוא של נתוני האפליקציה") { DataTransferSection() },
+            SetCat("🕰️", "ביום הזה", "זכרונות מקומיים ותזכורת בוקר") { OnThisDaySection(onDismiss) },
+            SetCat("🗑️", "סל מיחזור", "שחזור או מחיקה לצמיתות של מה שנמחק") {
+                SetSection("סל מיחזור", footer = "פריטים שנמחקו נשמרים בסל של הטלפון כ־30 יום ואז נמחקים לבד.") {
+                    SetLink("פתיחת סל המיחזור", sub = "שחזור, מחיקה לצמיתות וריקון הסל", divider = false) {
+                        onDismiss(); (ctx as? MainActivity)?.go(Screen.Trash)
+                    }
+                }
             },
             SetCat("🎨", "עיצוב", "ערכת נושא וצבע") { DesignSection() },
             SetCat("ℹ️", "פרטיות ואודות", "הרשאות, איפה המידע, גרסה") { AboutSection() },
@@ -852,16 +945,24 @@ fun SederYomSection() {
     val notifPerm = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
         if (!ok) toast(ctx, "בלי הרשאת התראות התזכורת לא תופיע")
     }
+    var calExplain by remember { mutableStateOf(false) }
+    var notifExplain by remember { mutableStateOf(false) }
+    if (calExplain) PermExplainDialog("גישה ליומן",
+        "כדי לתת לטיולים ולאירועים שם מהיומן (למשל \"חופשה ביוון\") גלריה+ קוראת כותרות וזמנים של אירועים. השמות נשמרים רק בטלפון. בלי ההרשאה הטיולים יקבלו שם לפי המקום.",
+        onDismiss = { calExplain = false }) { calExplain = false; calPerm.launch(android.Manifest.permission.READ_CALENDAR) }
+    if (notifExplain) PermExplainDialog("הרשאת התראות",
+        "כדי שהתזכורת החודשית לניקוי הגלריה תופיע צריך הרשאת התראות. בלי ההרשאה התזכורת פשוט לא תופיע, ושאר האפליקציה עובדת כרגיל.",
+        onDismiss = { notifExplain = false }) { notifExplain = false; notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
     val installed = remember { SederYom.installed(ctx) }
     SetSection("סדר יום", footer = "בבחירת תמונות: 🗂️ לסדר יום — אירוע מצילום מסך, תזכורת עם התמונה או סריקה ל-PDF. בסדר יום: 🖼️ ביום או באירוע פותח את התמונות מאותו זמן.") {
         SetLink("אפליקציית סדר יום", if (installed) "מותקנת · מחוברת" else "לא מותקנת", divider = true) { if (installed) launchApp(ctx, SederYom.PKG) }
         SetSwitch("שמות לטיולים ואירועים מהיומן", "למשל \"חופשה ביוון\" במקום \"טיול לכרתים\"", Prefs.calNames && CalNames.canRead(ctx)) {
-            if (it && !CalNames.canRead(ctx)) calPerm.launch(android.Manifest.permission.READ_CALENDAR) else { Prefs.calNames = it; CalNames.names = emptyMap() }
+            if (it && !CalNames.canRead(ctx)) calExplain = true else { Prefs.calNames = it; CalNames.names = emptyMap() }
         }
         SetSwitch("תזכורת ניקוי חודשית", "התראה עם מספר הכפולות והמקום שאפשר לפנות; לחיצה פותחת את הניקוי", Prefs.cleanupMonthly, divider = false) {
             Prefs.cleanupMonthly = it; CleanupReminder.schedule(ctx)
             if (it && android.os.Build.VERSION.SDK_INT >= 33 && ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
-                notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                notifExplain = true
         }
     }
 }
@@ -903,7 +1004,7 @@ val SelActions = ActionSet(
     linkedMapOf(
         "cloud" to ("☁️" to "לענן"), "album" to ("📚" to "לאלבום"), "share" to ("📤" to "שיתוף"),
         "quick" to ("🟢" to "שיתוף מהיר"), "memories" to ("💝" to "לזכרונות"), "seder" to ("🗂️" to "לסדר יום"),
-        "fav" to ("❤️" to "מועדף"), "lock" to ("🔒" to "לנעולה"), "delete" to ("🗑️" to "מחיקה"),
+        "fav" to ("❤️" to "מועדף"), "lock" to ("🔒" to "לנעולה"), "text" to ("🔤" to "טקסט ו-QR"), "delete" to ("🗑️" to "מחיקה"),
     ),
     { Prefs.actOrder }, { Prefs.actOrder = it }, { Prefs.actHidden }, { Prefs.actHidden = it }, { Prefs.actStyles }, { Prefs.actStyles = it },
     { Prefs.actMain }, { Prefs.actMain = it },

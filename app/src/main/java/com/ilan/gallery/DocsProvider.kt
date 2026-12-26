@@ -1,12 +1,15 @@
 package com.ilan.gallery
 
+import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.Point
 import android.os.CancellationSignal
+import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
@@ -21,6 +24,51 @@ import java.io.File
  * Document ids: "root", "recent", "fav", "albums", "album:<id>", "p:<absolute path>",
  * "c:<g|o>:<section>:<folderId>" (cloud folder), "cf:<g|o>:<id>\t<name>\t<mime>\t<size>" (cloud file)
  */
+
+/**
+ * Stage 3: the only local paths other apps may reach through gallery+ are
+ * shared storage (primary volume / SD card). Canonical paths are checked so
+ * ".." and symlinks cannot escape, and the app's private data (filesDir
+ * incl. the locked folder, shared_prefs, databases) plus other apps'
+ * Android/data and Android/obb are always refused, even when a document id
+ * asks for them explicitly.
+ */
+object SharedPaths {
+    private fun canon(f: File): File? = try { f.canonicalFile } catch (_: Exception) { null }
+
+    private fun roots(ctx: Context): List<File> {
+        val out = ArrayList<File>()
+        canon(Environment.getExternalStorageDirectory())?.let { out += it }
+        try {
+            ctx.getSystemService(StorageManager::class.java).storageVolumes
+                .filter { it.state == Environment.MEDIA_MOUNTED }
+                .mapNotNull { it.directory?.let { d -> canon(d) } }
+                .forEach { if (it !in out) out += it }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    private fun under(f: File, dir: File): Boolean =
+        f.path == dir.path || f.path.startsWith(dir.path + File.separator)
+
+    /** Canonical file if it is allowed shared storage, else null. */
+    fun allowed(ctx: Context, f: File): File? {
+        val c = canon(f) ?: return null
+        // the app's own private data, wherever it lives
+        canon(ctx.dataDir)?.let { if (under(c, it)) return null }
+        canon(ctx.filesDir)?.let { if (under(c, it)) return null }
+        val root = roots(ctx).firstOrNull { under(c, it) } ?: return null
+        // other apps' private areas on shared storage
+        val rel = c.path.removePrefix(root.path).trim(File.separatorChar)
+            .split(File.separatorChar).filter { it.isNotEmpty() }
+        if (rel.size >= 2 && rel[0].equals("Android", true) &&
+            (rel[1].equals("data", true) || rel[1].equals("obb", true))) return null
+        return c
+    }
+
+    fun isAllowed(ctx: Context, f: File): Boolean = allowed(ctx, f) != null
+}
+
 class DocsProvider : DocumentsProvider() {
     private val ROOT_COLS = arrayOf(Root.COLUMN_ROOT_ID, Root.COLUMN_TITLE, Root.COLUMN_SUMMARY, Root.COLUMN_FLAGS,
         Root.COLUMN_ICON, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_MIME_TYPES)
@@ -42,7 +90,8 @@ class DocsProvider : DocumentsProvider() {
             .add(Document.COLUMN_LAST_MODIFIED, null).add(Document.COLUMN_FLAGS, 0)
     }
 
-    private fun file(c: MatrixCursor, f: File) {
+    private fun file(c: MatrixCursor, f0: File) {
+        val f = SharedPaths.allowed(context!!, f0) ?: return
         if (f.isDirectory) { folder(c, "p:" + f.absolutePath, f.name); return }
         val mime = FileRepo.mime(f).let { if (it == "*/*") "application/octet-stream" else it }
         val thumb = if (mime.startsWith("image/") || mime.startsWith("video/")) Document.FLAG_SUPPORTS_THUMBNAIL else 0
@@ -80,7 +129,7 @@ class DocsProvider : DocumentsProvider() {
 
     private fun mediaPaths(ids: List<Long>): List<File> {
         val byId = try { queryMedia(context!!).associateBy { it.id } } catch (_: Exception) { emptyMap() }
-        return ids.mapNotNull { byId[it]?.data?.let { p -> File(p) } }.filter { it.exists() }
+        return ids.mapNotNull { byId[it]?.data?.let { p -> File(p) } }.filter { it.exists() && SharedPaths.isAllowed(context!!, it) }
     }
 
     override fun queryChildDocuments(parentId: String, projection: Array<out String>?, sortOrder: String?): Cursor {
@@ -106,9 +155,15 @@ class DocsProvider : DocumentsProvider() {
                 val id = parentId.removePrefix("album:").toLongOrNull()
                 Db.get(ctx).albums().firstOrNull { it.id == id }?.let { a -> mediaPaths(a.itemIds).forEach { file(c, it) } }
             }
-            parentId.startsWith("p:") -> sortFiles(FileRepo.list(File(parentId.removePrefix("p:")))).forEach { file(c, it) }
+            parentId.startsWith("p:") -> {
+                val dir = SharedPaths.allowed(ctx, File(parentId.removePrefix("p:")))
+                if (dir != null && dir.isDirectory)
+                    sortFiles(FileRepo.list(dir)).forEach { file(c, it) }
+            }
             parentId.startsWith("c:") -> {
-                val (k, sec, fid) = parentId.removePrefix("c:").split(":", limit = 3)
+                val parts = parentId.removePrefix("c:").split(":", limit = 3)
+                if (parts.size < 3 || (parts[0] != "g" && parts[0] != "o")) return c
+                val (k, sec, fid) = parts
                 val t = token(k)
                 if (t == null) c.extras = android.os.Bundle().apply {
                     putString(android.provider.DocumentsContract.EXTRA_ERROR, "צריך להתחבר פעם אחת מתוך גלריה+ (קבצים ← ענן)")
@@ -130,31 +185,50 @@ class DocsProvider : DocumentsProvider() {
             documentId == "fav" -> folder(c, "fav", "מועדפים")
             documentId == "albums" -> folder(c, "albums", "האלבומים שלי")
             documentId.startsWith("album:") -> folder(c, documentId, "אלבום")
-            documentId.startsWith("p:") -> file(c, File(documentId.removePrefix("p:")))
+            documentId.startsWith("p:") -> {
+                val f = SharedPaths.allowed(context!!, File(documentId.removePrefix("p:")))
+                    ?: throw java.io.FileNotFoundException("אין גישה לנתיב הזה")
+                file(c, f)
+            }
             documentId.startsWith("c:") -> folder(c, documentId, if (documentId.startsWith("c:g")) "Google Drive" else "OneDrive")
             documentId.startsWith("cf:") -> {
                 val k = documentId.substring(3, 4)
-                val (id, name, mime, size) = documentId.substring(5).split("\t")
+                val parts = documentId.substring(5).split("\t")
+                if (parts.size < 4) throw java.io.FileNotFoundException(documentId)
+                val (id, name, mime, size) = parts
                 cloudFile(c, k, DriveFile(id, name, mime, size.toLongOrNull() ?: 0L, 0L, null, null, false))
             }
         }
         return c
     }
 
-    override fun isChildDocument(parentId: String, docId: String): Boolean =
-        parentId == "root" || (parentId.startsWith("p:") && docId.startsWith("p:") && docId.removePrefix("p:").startsWith(parentId.removePrefix("p:") + "/"))
+    override fun isChildDocument(parentId: String, docId: String): Boolean {
+        val ctx = context ?: return false
+        if (docId.startsWith("p:") && !SharedPaths.isAllowed(ctx, File(docId.removePrefix("p:")))) return false
+        if (parentId == "root") return true
+        if (parentId in setOf("recent", "fav", "albums") || parentId.startsWith("album:")) return docId.startsWith("p:")
+        if (!parentId.startsWith("p:") || !docId.startsWith("p:")) return false
+        val parent = SharedPaths.allowed(ctx, File(parentId.removePrefix("p:"))) ?: return false
+        val doc = SharedPaths.allowed(ctx, File(docId.removePrefix("p:"))) ?: return false
+        return doc.path.startsWith(parent.path + File.separator)
+    }
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         if (documentId.startsWith("p:")) {
-            val f = File(documentId.removePrefix("p:"))
+            val f = SharedPaths.allowed(context!!, File(documentId.removePrefix("p:")))
+                ?: throw java.io.FileNotFoundException("אין גישה לנתיב הזה")
+            if (!f.isFile) throw java.io.FileNotFoundException(documentId)
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         if (documentId.startsWith("cf:")) {
             val k = documentId.substring(3, 4)
-            val (id, name, mime, size) = documentId.substring(5).split("\t")
+            val parts = documentId.substring(5).split("\t")
+            if (parts.size < 4) throw java.io.FileNotFoundException(documentId)
+            val (id, name, mime, size) = parts
             val t = token(k) ?: throw java.io.FileNotFoundException("לא מחובר")
             val dir = File(context!!.cacheDir, "drive").apply { mkdirs() }
-            val target = File(dir, "${id.hashCode()}_$name")
+            val safeName = File(name).name.ifBlank { "file" }
+            val target = File(dir, "${id.hashCode()}_$safeName")
             if (!target.exists() || target.length() == 0L) kind(k).api.download(t, DriveFile(id, name, mime, size.toLongOrNull() ?: 0L, 0L, null, null, false), target)
             return ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
         }
@@ -162,7 +236,9 @@ class DocsProvider : DocumentsProvider() {
     }
 
     override fun openDocumentThumbnail(documentId: String, sizeHint: Point, signal: CancellationSignal?): AssetFileDescriptor {
-        val f = File(documentId.removePrefix("p:"))
+        if (!documentId.startsWith("p:")) throw java.io.FileNotFoundException(documentId)
+        val f = SharedPaths.allowed(context!!, File(documentId.removePrefix("p:")))
+            ?: throw java.io.FileNotFoundException("אין גישה לנתיב הזה")
         val dir = File(context!!.cacheDir, "thumbs").apply { mkdirs() }
         val out = File(dir, "${f.absolutePath.hashCode()}_${f.lastModified()}.jpg")
         if (!out.exists()) {

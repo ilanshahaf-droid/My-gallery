@@ -1,5 +1,6 @@
 package com.ilan.gallery
 
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Badge
@@ -77,6 +78,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -84,10 +89,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import android.widget.MediaController
-import android.widget.VideoView
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -128,7 +134,8 @@ private fun FloatingTabs(act: MainActivity) {
                 Column(
                     Modifier.weight(1f).clip(RoundedCornerShape(24.dp))
                         .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
-                        .clickable { act.tab = i }.padding(vertical = 5.dp),
+                        .semantics { role = Role.Tab; contentDescription = label + if (on) ", נבחר" else "" }
+                        .clickable { act.tab = i }.padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(if (on) filled else icon, label, Modifier.size(21.dp),
@@ -191,6 +198,10 @@ fun GalleryScreen(act: MainActivity) {
                         DropdownMenuItem({ Text("🧹 ניקוי הגלריה") }, { gMenu = false; act.go(Screen.Cleanup) })
                         DropdownMenuItem({ Text("☁️ מה לא מגובה") }, { gMenu = false; act.go(Screen.Backup) })
                         DropdownMenuItem({ Text("🔒 תיקייה נעולה") }, { gMenu = false; act.go(Screen.Vault) })
+                        DropdownMenuItem({ Text("🕰️ ביום הזה") }, { gMenu = false; act.go(Screen.OnThisDay) })
+                        DropdownMenuItem({ Text("▶️ מצגת") }, { gMenu = false; act.go(Screen.Slideshow(items.map { it.id }, "התמונות שלי")) })
+                        DropdownMenuItem({ Text("🗺️ מקומות") }, { gMenu = false; act.go(Screen.Places) })
+                        DropdownMenuItem({ Text("🗑️ סל מיחזור") }, { gMenu = false; act.go(Screen.Trash) })
                         DropdownMenuItem({ Text("⚙️ הגדרות") }, { gMenu = false; settings = true })
                     }
                 }
@@ -199,6 +210,7 @@ fun GalleryScreen(act: MainActivity) {
             val sel = items.filter { it.id in selected }
             SelectionBar(selected.size, sizeOf(ctx, sel), onClear = { selected = emptySet() },
                 onAll = { selected = items.map { it.id }.toSet() }) {
+                BarAction("▶️", "מצגת") { act.go(Screen.Slideshow(sel.map { it.id }, "מצגת")) }
                 PhotoActions(act, sel, { selected = emptySet() })
             }
         }
@@ -347,8 +359,9 @@ fun AlbumsTab(act: MainActivity) {
             }
         }
         val covers = Prefs.aCovers
+        val wideCols = wideColumnCount(Prefs.aCols, cellDp = 190)
         LazyVerticalGrid(
-            GridCells.Fixed(if (covers) Prefs.aCols else 1),
+            GridCells.Fixed(if (covers) wideCols else 1),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -508,6 +521,7 @@ fun AlbumScreen(act: MainActivity, s: Screen.AlbumView) {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד") }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem({ Text("שינוי שם") }, { menu = false; renaming = true })
+                        DropdownMenuItem({ Text("▶️ מצגת") }, { menu = false; act.go(Screen.Slideshow(items.map { it.id }, album.name)) })
                         DropdownMenuItem({ Text("שיתוף כל האלבום") }, { menu = false; shareMedia(ctx, items) })
                         quickTarget(ctx)?.let { t ->
                             DropdownMenuItem({ Text("שליחת כל האלבום ב${t.first}") }, { menu = false; shareMedia(ctx, items, t.second) })
@@ -573,6 +587,7 @@ fun BucketScreen(act: MainActivity, s: Screen.Bucket) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד") }
                 DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text("▶️ מצגת") }, { menu = false; act.go(Screen.Slideshow(items.map { it.id }, s.name)) })
                     DropdownMenuItem({ Text("📚 הפיכה לאלבום") }, { menu = false; toAlbum = true })
                     DropdownMenuItem({ Text("🙈 הסתרה מלשונית האלבומים") }, { menu = false; Prefs.hideFolders(listOf("b:${s.key}")); toast(ctx, "התיקייה הוסתרה · אפשר להחזיר בהגדרות"); act.back() })
                     DropdownMenuItem({ Text("פתיחה בקבצים") }, { menu = false; act.openInFiles(items.firstOrNull()?.let { File(it.data).parentFile }) })
@@ -605,19 +620,22 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
     var zoomed by remember { mutableStateOf(false) }
     var chrome by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf(false) }
-    var addAlbum by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var photosOne by remember { mutableStateOf<MediaItem?>(null) }
     var sederOne by remember { mutableStateOf<MediaItem?>(null) }
     val vScope = rememberCoroutineScope()
     var memDlg by remember { mutableStateOf(false) }
+    var textDlg by remember { mutableStateOf(false) }
+    var speedDlg by remember { mutableStateOf(false) }
+    var gifDlg by remember { mutableStateOf(false) }
+    val videoCtl = remember { VideoCtl() }
     LaunchedEffect(pager.currentPage) { zoomed = false }
     val cur = items[pager.currentPage.coerceIn(0, items.lastIndex)]
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(pager, userScrollEnabled = !zoomed, key = { items[it].id }, beyondViewportPageCount = 1) { p ->
             val m = items[p]
-            if (m.isVideo) VideoPage(m, isCurrent = p == pager.currentPage) { chrome = !chrome }
+            if (m.isVideo) VideoPage(m, isCurrent = p == pager.currentPage, ctl = videoCtl, chrome = chrome) { chrome = !chrome }
             else ZoomImage(m, onZoom = { zoomed = it }, onTap = { chrome = !chrome })
         }
         if (chrome) {
@@ -633,6 +651,34 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text("✏️ עריכה") }, { menu = false
+                            if (cur.isVideo) act.go(Screen.VideoEdit(cur.id))
+                            else if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) act.go(Screen.Editor(cur.id))
+                            else openMediaWith(ctx, cur, Intent.ACTION_EDIT)
+                        })
+                        val favNow = Favorites.isFav(cur.id)
+                        DropdownMenuItem({ Text(if (favNow) "🤍 הסרה ממועדפים" else "❤️ מועדף") }, { menu = false
+                            vScope.launch { val added = Favorites.toggle(ctx, listOf(cur.id)); toast(ctx, if (added) "נוסף למועדפים" else "הוסר מהמועדפים") }
+                        })
+                        DropdownMenuItem({ Text("ℹ️ פרטים") }, { menu = false; info = true })
+                        DropdownMenuItem({ Text("▶️ מצגת מכאן") }, { menu = false; act.go(Screen.Slideshow(items.map { it.id }, "מצגת", pager.currentPage)) })
+                        if (!cur.isVideo) DropdownMenuItem({ Text("🔤 טקסט ו-QR מהתמונה") }, { menu = false; textDlg = true })
+                        if (cur.isVideo) {
+                            DropdownMenuItem({ Text("⏩ מהירות ניגון") }, { menu = false; speedDlg = true })
+                            DropdownMenuItem({ Text("🖼️ חילוץ פריים כתמונה") }, { menu = false
+                                val pos = videoCtl.positionMs()
+                                vScope.launch {
+                                    val ok = withContext(Dispatchers.IO) { extractFrame(ctx, cur, pos) }
+                                    toast(ctx, if (ok) "הפריים נשמר לגלריה (Pictures/Frames)" else "לא הצלחתי לחלץ פריים מהסרטון")
+                                    if (ok) act.reload()
+                                }
+                            })
+                            DropdownMenuItem({ Text("🎞️ יצירת GIF מהסרטון") }, { menu = false; gifDlg = true })
+                        }
+                        if (!cur.isVideo && SederYom.installed(ctx)) {
+                            if (cur.isScreenshot) DropdownMenuItem({ Text("📅 ליומן") }, { menu = false; SederYom.eventFrom(ctx, cur) })
+                            else if (Repo.analysis[cur.id]?.isDocument == true) DropdownMenuItem({ Text("📄 ל-PDF") }, { menu = false; SederYom.scan(ctx, listOf(cur)) })
+                        }
                         if (!cur.isVideo) DropdownMenuItem({ Text("עריכה באפליקציה אחרת") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_EDIT, chooser = true) })
                         if (!cur.isVideo) DropdownMenuItem({ Text("הגדרה בתור… (רקע / איש קשר)") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_ATTACH_DATA) })
                         DropdownMenuItem({ Text("פתיחה באמצעות…") }, { menu = false; openMediaWith(ctx, cur, Intent.ACTION_VIEW) })
@@ -649,54 +695,65 @@ fun ViewerScreen(act: MainActivity, s: Screen.Viewer) {
                 photosOne?.let { GPhotosTargetDialog(listOf(it)) { photosOne = null } }
                 sederOne?.let { SederYomDialog(listOf(it)) { sederOne = null } }
             }
+            // same actions, order and customization as selecting the photo in the gallery
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0x99000000)).navigationBarsPadding()
                     .horizontalScroll(rememberScrollState()).padding(vertical = 8.dp, horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
             ) {
-                ViewerAction("📤", "שיתוף") { shareMedia(ctx, listOf(cur)) }
-                ViewerAction("✏️", "עריכה") {
-                    if (cur.isVideo) act.go(Screen.VideoEdit(cur.id))
-                    else if (Prefs.gEditorPkg.isEmpty() || !isInstalled(ctx, Prefs.gEditorPkg)) act.go(Screen.Editor(cur.id))
-                    else openMediaWith(ctx, cur, Intent.ACTION_EDIT)
-                }
-                val fav = Favorites.isFav(cur.id)
-                ViewerAction(if (fav) "❤️" else "🤍", "מועדף") { vScope.launch { Favorites.toggle(ctx, listOf(cur.id)) } }
-                quickTarget(ctx)?.let { t -> ViewerAction(if (t.second == "com.whatsapp") "🟢" else "⚡", t.first) { shareMedia(ctx, listOf(cur), t.second) } }
-                ViewerAction("📚", "לאלבום") { addAlbum = true }
-                // contextual: a screenshot can become a diary event, a document a PDF (סדר יום)
-                if (!cur.isVideo && remember { SederYom.installed(ctx) }) {
-                    val doc = Repo.analysis[cur.id]?.isDocument == true
-                    if (cur.isScreenshot) ViewerAction("📅", "ליומן") { SederYom.eventFrom(ctx, cur) }
-                    else if (doc) ViewerAction("📄", "ל-PDF") { SederYom.scan(ctx, listOf(cur)) }
-                }
-                ViewerAction("ℹ️", "פרטים") { info = true }
-                ViewerAction("🗑️", "מחיקה") { act.trash(listOf(cur)) }
+                PhotoActions(act, listOf(cur), onClear = {}, onRemoved = { act.back() }, dark = true)
             }
         }
     }
-    if (addAlbum) AddToAlbumDialog(listOf(cur.id)) { addAlbum = false }
     if (info) InfoDialog(cur) { info = false }
+    if (textDlg) TextExtractDialog(cur) { textDlg = false }
+    if (speedDlg) VideoSpeedDialog(videoCtl) { speedDlg = false }
+    if (gifDlg) GifDialog(act, cur, videoCtl) { gifDlg = false }
     if (memDlg) MemoriesDialog(act, listOf(cur)) { memDlg = false }
 }
 
+/** Viewer page for a row whose file is missing/corrupt: details and a
+ *  clear explanation instead of an empty black screen. Deletion stays
+ *  available from the viewer's action bar below. */
 @Composable
-private fun ViewerAction(emoji: String, label: String, onClick: () -> Unit) {
+fun UnreadablePage(m: MediaItem) {
+    val ctx = LocalContext.current
     Column(
-        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        Modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val ic = iconFor(emoji)
-        if (ic != null) Icon(ic, null, Modifier.size(24.dp), tint = if (emoji == "❤️") Color(0xFFFF5252) else Color.White)
-        else Text(emoji, fontSize = 20.sp)
-        Spacer(Modifier.height(3.dp))
-        Text(label, color = Color.White, fontSize = 12.sp, maxLines = 1, softWrap = false)
+        Text("⚠️", fontSize = 52.sp)
+        Spacer(Modifier.height(12.dp))
+        Text("הפריט לא קריא", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "הרשומה קיימת בטלפון אבל הקובץ עצמו חסר, ריק או פגום, ולכן אי אפשר להציג אותו. " +
+            "אפשר למחוק אותו בכפתור המחיקה למטה.",
+            color = Color(0xCCFFFFFF), fontSize = 14.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Spacer(Modifier.height(16.dp))
+        Column(Modifier.fillMaxWidth()) {
+            listOf(
+                "שם" to m.name.ifBlank { "—" },
+                "תיקייה" to (m.path.trimEnd('/').ifBlank { m.bucket.ifBlank { "—" } }),
+                "גודל" to fmtSize(ctx, m.size),
+                "תאריך" to fmtDate(m.date),
+                "סוג" to m.mime.ifBlank { if (m.isVideo) "וידאו" else "תמונה" },
+            ).forEach { (k, v) ->
+                Row(Modifier.padding(vertical = 3.dp)) {
+                    Text(k, color = Color(0x99FFFFFF), fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                    Text(v, color = Color.White, fontSize = 13.sp)
+                }
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ZoomImage(m: MediaItem, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
+    if (m.unreadable) { UnreadablePage(m); return }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val state = rememberTransformableState { zoom, pan, _ ->
@@ -717,37 +774,34 @@ fun ZoomImage(m: MediaItem, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
             }
             .transformable(state, canPan = { scale > 1.01f }),
     ) {
-        AsyncImage(
+        SubcomposeAsyncImage(
             model = m.uri, contentDescription = null, contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
             },
+            error = { UnreadablePage(m) },
         )
     }
 }
 
 @Composable
-fun VideoPage(m: MediaItem, isCurrent: Boolean, onTap: () -> Unit) {
+fun VideoPage(m: MediaItem, isCurrent: Boolean, ctl: VideoCtl? = null, chrome: Boolean = true, onTap: () -> Unit) {
+    if (m.unreadable) { UnreadablePage(m); return }
     val ctx = LocalContext.current
     var playing by remember { mutableStateOf(false) }
     LaunchedEffect(isCurrent) { if (!isCurrent) playing = false }
     if (playing) {
-        AndroidView(
-            factory = { c ->
-                VideoView(c).apply {
-                    val mc = MediaController(c); mc.setAnchorView(this); setMediaController(mc)
-                    setVideoURI(m.uri)
-                    setOnPreparedListener { start(); mc.show(2500) }
-                    setOnCompletionListener { playing = false }
-                }
-            },
-            onRelease = { it.stopPlayback() },
-            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-        )
+        // keep the player controls (progress bar, settings) above the
+        // viewer's bottom action bar while the chrome is visible
+        ExoVideo(m.uri, Modifier.fillMaxSize().navigationBarsPadding()
+            .padding(bottom = if (chrome) 84.dp else 0.dp),
+            onEnded = { playing = false }, onError = { playing = false },
+            onPlayer = { p -> ctl?.player = p; ctl?.applySpeed() })
         return
     }
     Box(Modifier.fillMaxSize().pointerInput(m.id) { detectTapGestures(onTap = { onTap() }) }, contentAlignment = Alignment.Center) {
-        AsyncImage(model = m.uri, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        SubcomposeAsyncImage(model = m.uri, contentDescription = null, contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(), error = { UnreadablePage(m) })
         Box(
             Modifier.size(76.dp).clip(CircleShape).background(Color(0xAA000000)).clickable {
                 if (!Prefs.gExternalPlayer) { playing = true; return@clickable }
@@ -760,6 +814,7 @@ fun VideoPage(m: MediaItem, isCurrent: Boolean, onTap: () -> Unit) {
         ) { Icon(Icons.Filled.PlayArrow, "הפעלה", tint = Color.White, modifier = Modifier.size(44.dp)) }
     }
 }
+
 
 @Composable
 fun InfoDialog(m: MediaItem, onDismiss: () -> Unit) {

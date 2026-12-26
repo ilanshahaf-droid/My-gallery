@@ -33,6 +33,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -93,6 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -268,6 +272,19 @@ fun NameDialog(title: String, initial: String = "", ok: String = "שמירה", o
     )
 }
 
+
+/** Stage 3: explain a permission in Hebrew before the system request appears */
+@Composable
+fun PermExplainDialog(title: String, body: String, onDismiss: () -> Unit, onContinue: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(body) },
+        confirmButton = { TextButton(onClick = onContinue) { Text("המשך") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("לא עכשיו") } },
+    )
+}
+
 @Composable
 fun ConfirmDialog(title: String, body: String, ok: String, onDismiss: () -> Unit, onOk: () -> Unit) {
     AlertDialog(
@@ -325,13 +342,30 @@ fun AddToAlbumDialog(ids: Collection<Long>, onDone: () -> Unit) {
     )
 }
 
+/** Clear marker for a MediaStore row whose file is missing/corrupt,
+ *  instead of an anonymous grey square. */
+@Composable
+fun UnreadableMark(m: MediaItem, modifier: Modifier = Modifier) {
+    Column(
+        modifier.background(Placeholder).padding(6.dp),
+        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("⚠️", fontSize = 22.sp)
+        Text("לא קריא", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Muted)
+        if (m.name.isNotBlank()) Text(m.name, fontSize = 10.sp, color = Muted,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
 @Composable
 fun Thumb(m: MediaItem?, modifier: Modifier) {
     Box(modifier.background(Placeholder)) {
         if (m != null) {
-            AsyncImage(
+            if (m.unreadable) UnreadableMark(m, Modifier.fillMaxSize())
+            else SubcomposeAsyncImage(
                 model = ImageRequest.Builder(LocalContext.current).data(m.uri).size(360).build(),
                 contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                error = { UnreadableMark(m, Modifier.fillMaxSize()) },
             )
         }
     }
@@ -372,6 +406,15 @@ private fun buildEntries(items: List<MediaItem>, group: Int): List<GridEntry> {
     return out
 }
 
+/** Column count that grows on wide screens (tablet / foldable / landscape)
+ *  while keeping the user's chosen count on a portrait phone. */
+@Composable
+fun wideColumnCount(userCols: Int, cellDp: Int = 120): Int {
+    val widthDp = LocalConfiguration.current.screenWidthDp
+    if (widthDp < 600) return userCols
+    return (widthDp / cellDp).coerceIn(userCols, 12)
+}
+
 /** Photo grid grouped by month / day, with long-press multi-select */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -394,7 +437,7 @@ fun MediaGrid(
     val selecting = selected.isNotEmpty()
     val shape = RoundedCornerShape(if (Prefs.gRound) 6.dp else 0.dp)
     LazyVerticalGrid(
-        columns = GridCells.Fixed(Prefs.gCols),
+        columns = GridCells.Fixed(wideColumnCount(Prefs.gCols)),
         state = state,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 2.dp, end = 2.dp, bottom = 12.dp),
@@ -429,6 +472,10 @@ fun MediaGrid(
                     val sel = m.id in selected
                     Box(
                         Modifier.padding(1.dp).aspectRatio(1f).clip(shape)
+                            .semantics {
+                                contentDescription = (if (m.isVideo) "סרטון" else "תמונה") +
+                                    ", ${fmtDate(m.date)}" + if (sel) ", נבחר" else ""
+                            }
                             .combinedClickable(
                                 onClick = {
                                     if (selecting) onSelect(if (sel) selected - m.id else selected + m.id)
@@ -515,7 +562,7 @@ fun BottomActionsHost(modifier: Modifier) {
 }
 
 @Composable
-fun BarAction(emoji: String, label: String, enabled: Boolean = true, style: Int = 0, appIcon: String? = null, onClick: () -> Unit) {
+fun BarAction(emoji: String, label: String, enabled: Boolean = true, style: Int = 0, appIcon: String? = null, dark: Boolean = false, onClick: () -> Unit) {
     val size = when (Prefs.actSize) { 0 -> 20.dp; 2 -> 30.dp; else -> 24.dp }
     val textOnly = style == 2
     Column(
@@ -534,15 +581,17 @@ fun BarAction(emoji: String, label: String, enabled: Boolean = true, style: Int 
             ic != null -> Icon(ic, null, Modifier.size(size), tint = when {
                 !enabled -> Muted
                 emoji == "❤️" -> Color(0xFFE53935)
+                dark -> Color.White
                 else -> MaterialTheme.colorScheme.onBackground
             })
             else -> Text(emoji, fontSize = (size.value * 0.82f).sp, color = if (enabled) Color.Unspecified else Muted)
         }
         if (textOnly) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
-            color = if (enabled) MaterialTheme.colorScheme.primary else Muted, modifier = Modifier.padding(vertical = 8.dp)); return@Column }
+            color = when { !enabled -> Muted; dark -> Color.White; else -> MaterialTheme.colorScheme.primary }, modifier = Modifier.padding(vertical = 8.dp)); return@Column }
         if (!Prefs.actLabels) return@Column
         Spacer(Modifier.height(3.dp))
-        Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false, color = if (enabled) MaterialTheme.colorScheme.onBackground else Muted)
+        Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false,
+            color = when { !enabled -> Muted; dark -> Color.White; else -> MaterialTheme.colorScheme.onBackground })
     }
 }
 
@@ -603,16 +652,16 @@ class ActItem(val key: String, val emoji: String, val label: String, val enabled
  * the rest open from "עוד" (like Samsung's My Files). 0 = all buttons in the bar.
  */
 @Composable
-fun ActionItems(set: ActionSet, items: List<ActItem>) {
+fun ActionItems(set: ActionSet, items: List<ActItem>, dark: Boolean = false) {
     val byKey = items.associateBy { it.key }
     val ordered = set.order().filter { it !in set.hidden() }.mapNotNull { byKey[it] }
     val n = set.mainCount()
     val main = if (n <= 0 || ordered.size <= n + 1) ordered else ordered.take(n)
     val more = ordered.drop(main.size)
-    main.forEach { a -> BarAction(a.emoji, a.label, a.enabled, style = set.style(a.key), appIcon = a.appIcon, onClick = a.onClick) }
+    main.forEach { a -> BarAction(a.emoji, a.label, a.enabled, style = set.style(a.key), appIcon = a.appIcon, dark = dark, onClick = a.onClick) }
     if (more.isNotEmpty()) Box {
         var open by remember { mutableStateOf(false) }
-        BarAction("⋮", "עוד") { open = true }
+        BarAction("⋮", "עוד", dark = dark) { open = true }
         DropdownMenu(open, { open = false }, shape = RoundedCornerShape(20.dp)) {
             more.forEach { a ->
                 DropdownMenuItem(

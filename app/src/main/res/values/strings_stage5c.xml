@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_desc">זיכרון מהיום וגישה מהירה לגלריה, לסל ולביום הזה</string>
+    <string name="shortcut_today">ביום הזה</string>
+    <string name="shortcut_today_long">זכרונות מהיום בשנים קודמות</string>
+    <string name="shortcut_trash">סל מיחזור</string>
+    <string name="shortcut_trash_long">פתיחת סל המיחזור</string>
+    <string name="shortcut_search">חיפוש</string>
+    <string name="shortcut_search_long">חיפוש תמונות</string>
+    <string name="shortcut_vault">תיקייה נעולה</string>
+    <string name="shortcut_vault_long">פתיחת התיקייה הנעולה</string>
+</resources>

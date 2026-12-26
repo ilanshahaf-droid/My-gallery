@@ -70,13 +70,14 @@ import java.io.File
 
 /** Everything a selection bar of photos usually offers */
 @Composable
-fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, extra: @Composable () -> Unit = {}) {
+fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, onRemoved: () -> Unit = onClear, dark: Boolean = false, extra: @Composable () -> Unit = {}) {
     val ctx = LocalContext.current
     var album by remember { mutableStateOf(false) }
     var memories by remember { mutableStateOf(false) }
     var cloudPick by remember { mutableStateOf(false) }
     var sederYom by remember { mutableStateOf(false) }
     var lockAsk by remember { mutableStateOf(false) }
+    var textAsk by remember { mutableStateOf(false) }
     val favScope = rememberCoroutineScope()
     var photosPick by remember { mutableStateOf<List<MediaItem>?>(null) }
     extra()
@@ -84,7 +85,7 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     val allFav = sel.isNotEmpty() && sel.all { Favorites.isFav(it.id) }
     // order, visibility, look and the "עוד" menu come from the settings ("פעולות אחרי בחירה")
     val qt = quickTarget(ctx)
-    ActionItems(SelActions, listOfNotNull(
+    ActionItems(SelActions, dark = dark, items = listOfNotNull(
         ActItem("cloud", "☁️", "לענן") { cloudPick = true },
         ActItem("album", "📚", "לאלבום") { album = true },
         ActItem("share", "📤", "שיתוף") { shareMedia(ctx, sel) },
@@ -95,8 +96,10 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
             favScope.launch { val added = Favorites.toggle(ctx, sel.map { it.id }); toast(ctx, if (added) "נוסף למועדפים" else "הוסר מהמועדפים"); onClear() }
         },
         ActItem("lock", "🔒", "לנעולה") { lockAsk = true },
-        ActItem("delete", "🗑️", "מחיקה") { act.trash(sel) { onClear() } },
+        if (sel.size == 1 && !sel[0].isVideo) ActItem("text", "🔤", "טקסט ו-QR") { textAsk = true } else null,
+        ActItem("delete", "🗑️", "מחיקה") { act.trash(sel) { onRemoved() } },
     ))
+    if (textAsk && sel.size == 1) TextExtractDialog(sel[0]) { textAsk = false }
     if (album) AddToAlbumDialog(sel.map { it.id }) { album = false; onClear() }
     if (memories) MemoriesDialog(act, sel) { memories = false; onClear() }
     if (cloudPick) CloudPickDialog(
@@ -106,8 +109,8 @@ fun PhotoActions(act: MainActivity, sel: List<MediaItem>, onClear: () -> Unit, e
     ) { pkg -> cloudPick = false; shareMedia(ctx, sel, pkg); onClear() }
     photosPick?.let { GPhotosTargetDialog(it) { photosPick = null; onClear() } }
     if (sederYom) SederYomDialog(sel) { sederYom = false; onClear() }
-    if (lockAsk) ConfirmDialog("להעביר לתיקייה הנעולה?", "${sel.size} פריטים ייצאו מהגלריה ויישמרו רק בתוך גלריה+, ייפתחו רק בטביעת אצבע. אפשר להחזיר אותם בכל רגע.", "העברה",
-        onDismiss = { lockAsk = false }) { lockAsk = false; act.lockMedia(sel) { onClear() } }
+    if (lockAsk) ConfirmDialog("להעביר לתיקייה הנעולה?", "${sel.size} פריטים ייצאו מהגלריה ויישמרו מוצפנים רק בתוך גלריה+, וייפתחו רק בטביעת אצבע או בקוד הטלפון. אפשר להחזיר אותם בכל רגע.", "העברה",
+        onDismiss = { lockAsk = false }) { lockAsk = false; act.lockMedia(sel) { onRemoved() } }
 }
 
 /** Photos of each trip/event (keyed by photo id) → the place name, for searching by place */
@@ -198,10 +201,31 @@ fun EventsRow(act: MainActivity, events: List<PhotoEvent>) {
     val ctx = LocalContext.current
     LaunchedEffect(events, Prefs.calNames) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { CalNames.load(ctx, events) } }
     if (events.isEmpty()) return
+    // Stage 3: calendar permission is offered here, in context, with an
+    // explanation — not requested at first launch. Trips work without it.
+    var calExplain by remember { mutableStateOf(false) }
+    var calOfferHidden by remember { mutableStateOf(false) }
+    val calPerm = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
+        Prefs.calNames = ok; CalNames.names = emptyMap()
+        if (!ok) { calOfferHidden = true; toast(ctx, "בלי גישה ליומן הטיולים יקבלו שם לפי המקום") }
+    }
+    if (calExplain) PermExplainDialog("גישה ליומן",
+        "כדי לתת לטיולים ולאירועים שם מהיומן (למשל \"חופשה ביוון\") גלריה+ קוראת כותרות וזמנים של אירועים. השמות נשמרים רק בטלפון. בלי ההרשאה הטיולים יקבלו שם לפי המקום.",
+        onDismiss = { calExplain = false; calOfferHidden = true }) {
+        calExplain = false; calPerm.launch(android.Manifest.permission.READ_CALENDAR)
+    }
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("טיולים ואירועים", fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Text("${events.size}", color = Muted, fontSize = 13.sp)
+        }
+        if (!calOfferHidden && Prefs.calNames && !CalNames.canRead(ctx)) Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("אפשר לתת לטיולים שם מהיומן", fontSize = 13.sp, color = Muted, modifier = Modifier.weight(1f))
+            AssistChip(onClick = { calExplain = true }, label = { Text("הפעלה") })
+            AssistChip(onClick = { calOfferHidden = true }, label = { Text("לא עכשיו") },
+                modifier = Modifier.padding(start = 6.dp))
         }
         Spacer(Modifier.height(8.dp))
         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -240,6 +264,7 @@ fun EventScreen(act: MainActivity, s: Screen.Event) {
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד") }
                     DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text("▶️ מצגת") }, { menu = false; act.go(Screen.Slideshow(items.map { it.id }, eventTitle(e))) })
                         DropdownMenuItem({ Text("💝 שליחה ל'הזכרונות שלנו'") }, { menu = false; memories = true })
                         DropdownMenuItem({ Text("📚 שמירה כאלבום") }, { menu = false; saveAs = true })
                         DropdownMenuItem({ Text("📤 שיתוף הכל") }, { menu = false; shareMedia(ctx, items) })
@@ -350,7 +375,13 @@ fun RangeScreen(act: MainActivity, s: Screen.Range) {
     var selected by remember { mutableStateOf(setOf<Long>()) }
     BackHandler(selected.isNotEmpty()) { selected = emptySet() }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding()) {
-        if (selected.isEmpty()) TopBar(s.title.ifBlank { "תמונות" }, if (items.isEmpty()) "אין תמונות מהזמן הזה" else "${fmtNum(items.size)} פריטים · מהיומן", onBack = { act.back() })
+        if (selected.isEmpty()) TopBar(s.title.ifBlank { "תמונות מהיומן" },
+            "${fmtDay(s.start)} – ${fmtDay(s.end - 1)} · " + if (items.isEmpty()) "אין תמונות בטווח הזה" else "${fmtNum(items.size)} פריטים",
+            onBack = { act.back() }) {
+            if (items.isNotEmpty()) IconButton(onClick = { act.go(Screen.Slideshow(items.map { it.id }, s.title.ifBlank { "מצגת" })) }) {
+                Text("▶️", fontSize = 18.sp)
+            }
+        }
         else {
             val sel = items.filter { it.id in selected }
             SelectionBar(sel.size, null, onClear = { selected = emptySet() }, onAll = { selected = items.map { it.id }.toSet() }) {
@@ -358,6 +389,6 @@ fun RangeScreen(act: MainActivity, s: Screen.Range) {
             }
         }
         MediaGrid(items, s.grid, selected, { selected = it }, { i -> act.go(Screen.Viewer(items.map { it.id }, i)) },
-            empty = if (!Repo.loaded) "טוען…" else "לא צולמו תמונות בזמן הזה")
+            empty = if (!Repo.loaded) "טוען…" else "אין תמונות בטווח הזה\n${fmtDay(s.start)} – ${fmtDay(s.end - 1)}")
     }
 }

@@ -29,7 +29,11 @@ data class MediaItem(
     val height: Int,
     val duration: Long,
     val data: String,
+    val pending: Boolean = false,
 ) {
+    /** Row exists but the file is missing/empty or still being written —
+     *  shown clearly as unreadable, never silently dropped or deleted. */
+    val unreadable get() = pending || size <= 0L
     val isScreenshot get() = path.contains("Screenshot", true) || bucket.contains("Screenshot", true) ||
         path.contains("Screen record", true) || bucket.contains("צילומי מסך")
     val isWhatsApp get() = path.contains("WhatsApp", true)
@@ -90,7 +94,7 @@ fun queryMedia(ctx: Context): List<MediaItem> {
         MediaStore.MediaColumns.MIME_TYPE, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED,
         MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.BUCKET_DISPLAY_NAME, MediaStore.MediaColumns.SIZE,
         MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.DURATION,
-        MediaStore.MediaColumns.DATA,
+        MediaStore.MediaColumns.DATA, MediaStore.MediaColumns.IS_PENDING,
     )
     val img = MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE
     val vid = MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
@@ -110,6 +114,7 @@ fun queryMedia(ctx: Context): List<MediaItem> {
                 path = cur.getString(6) ?: "", bucket = cur.getString(7) ?: "",
                 size = cur.getLong(8), width = cur.getInt(9), height = cur.getInt(10),
                 duration = if (cur.isNull(11)) 0L else cur.getLong(11), data = cur.getString(12) ?: "",
+                pending = !cur.isNull(13) && cur.getInt(13) != 0,
             )
         }
     }

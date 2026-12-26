@@ -4,8 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -588,26 +586,33 @@ private fun DriveImageViewer(act: MainActivity, k: CloudKind, imgs: List<DriveFi
 
 @Composable
 private fun DriveVideoPlayer(act: MainActivity, k: CloudKind, f: DriveFile, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val ctl = remember { VideoCtl() }
+    var menu by remember { mutableStateOf(false) }
+    var speedDlg by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            AndroidView(
-                factory = { c ->
-                    VideoView(c).apply {
-                        val mc = MediaController(c); mc.setAnchorView(this); setMediaController(mc)
-                        val (url, headers) = k.api.media(f, act.cachedToken(k) ?: "")
-                        setVideoURI(Uri.parse(url), headers)
-                        setOnPreparedListener { start(); mc.show(2500) }
-                        setOnErrorListener { _, _, _ -> toast(c, "לא ניתן לנגן את הסרטון ישירות. נסה להוריד אותו"); true }
-                    }
-                },
-                onRelease = { it.stopPlayback() },
-                modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-            )
+            val (url, headers) = k.api.media(f, act.cachedToken(k) ?: "")
+            ExoVideo(Uri.parse(url), Modifier.fillMaxSize().navigationBarsPadding(), headers = headers,
+                onError = { toast(ctx, "לא ניתן לנגן את הסרטון ישירות. נסה להוריד אותו") },
+                onPlayer = { p -> ctl.player = p; ctl.applySpeed() })
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "חזרה", tint = Color.White) }
                 Text(f.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 TextButton(onClick = { act.cloudDownload(k, listOf(f)) }) { Text("⬇", color = Color.White, fontSize = 18.sp) }
+                Box {
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "עוד", tint = Color.White) }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text("⏩ מהירות ניגון") }, { menu = false; speedDlg = true })
+                        // frame/GIF capture works on local files only — say so plainly
+                        DropdownMenuItem({ Text("🖼️ חילוץ פריים כתמונה") }, { menu = false
+                            toast(ctx, "חילוץ פריים זמין רק לסרטון ששמור בטלפון — הורד אותו קודם (⬇)") })
+                        DropdownMenuItem({ Text("🎞️ יצירת GIF מהסרטון") }, { menu = false
+                            toast(ctx, "יצירת GIF זמינה רק לסרטון ששמור בטלפון — הורד אותו קודם (⬇)") })
+                    }
+                }
             }
         }
     }
+    if (speedDlg) VideoSpeedDialog(ctl) { speedDlg = false }
 }

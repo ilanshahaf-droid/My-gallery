@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -135,10 +136,21 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
     val strokes = remember { mutableStateListOf<Stroke2>() }
     var penColor by remember { mutableStateOf(Color.Red) }
     var penSize by remember { mutableFloatStateOf(0.012f) }
+    // blur tool (stage 5B): face rects + manual brush, 0..1 coordinates
+    var faceRects by remember { mutableStateOf<List<Rect>>(emptyList()) }
+    var faceSel by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var facesChecked by remember { mutableStateOf(false) }
+    var blurMode by remember { mutableIntStateOf(0) }            // 0 faces, 1 manual brush
+    val blurStrokes = remember { mutableStateListOf<BlurStroke>() }
+    var blurStrength by remember { mutableFloatStateOf(0.6f) }
+    var brushSize by remember { mutableFloatStateOf(0.09f) }
+    var blurTick by remember { mutableIntStateOf(0) }
+    var blurPreview by remember { mutableStateOf<Bitmap?>(null) }
+    val blurActive = faceSel.isNotEmpty() || blurStrokes.isNotEmpty()
     var saving by remember { mutableStateOf(false) }
     var saveMenu by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
-    val changed = history.isNotEmpty() || bright != 0f || contrast != 0f || sat != 0f || warmth != 0f || filter != 0 || strokes.isNotEmpty() || crop != Rect(0f, 0f, 1f, 1f)
+    val changed = history.isNotEmpty() || bright != 0f || contrast != 0f || sat != 0f || warmth != 0f || filter != 0 || strokes.isNotEmpty() || blurActive || crop != Rect(0f, 0f, 1f, 1f)
 
     LaunchedEffect(m.id) {
         base = withContext(Dispatchers.IO) {
@@ -154,12 +166,17 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
     }
     BackHandler { if (changed) confirmExit = true else act.back() }
 
+    fun clearBlur() {
+        faceRects = emptyList(); faceSel = emptySet(); facesChecked = false
+        blurStrokes.clear(); blurPreview = null
+    }
+
     fun geometry(rot: Float, flip: Boolean) {
         val b = base ?: return
         history += b
         val mx = Matrix(); mx.postRotate(rot); if (flip) mx.postScale(-1f, 1f)
         base = Bitmap.createBitmap(b, 0, 0, b.width, b.height, mx, true)
-        crop = Rect(0f, 0f, 1f, 1f); strokes.clear()
+        crop = Rect(0f, 0f, 1f, 1f); strokes.clear(); clearBlur()
     }
     fun applyCrop() {
         val b = base ?: return
@@ -168,7 +185,7 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
         val l = (crop.left * b.width).toInt(); val t = (crop.top * b.height).toInt()
         val w = ((crop.right - crop.left) * b.width).toInt().coerceAtLeast(8); val h = ((crop.bottom - crop.top) * b.height).toInt().coerceAtLeast(8)
         base = Bitmap.createBitmap(b, l, t, min(w, b.width - l), min(h, b.height - t))
-        crop = Rect(0f, 0f, 1f, 1f); strokes.clear()
+        crop = Rect(0f, 0f, 1f, 1f); strokes.clear(); clearBlur()
     }
     fun cropToRatio(r: Float?) {
         val b = base ?: return
@@ -177,7 +194,29 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
         crop = if (imgR > r) { val w = r / imgR; Rect((1 - w) / 2, 0f, (1 + w) / 2, 1f) } else { val h = imgR / r; Rect(0f, (1 - h) / 2, 1f, (1 + h) / 2) }
     }
 
-    /** Final picture: geometry + crop + colours + drawing */
+    /** Entering the blur tool: detect faces on the phone, select them all. */
+    fun enterBlur() {
+        val b = base ?: return
+        if (facesChecked) return
+        facesChecked = true
+        scope.launch {
+            val rects = withContext(Dispatchers.IO) { detectFaceRects(b) }
+            faceRects = rects
+            faceSel = rects.indices.toSet()
+            if (rects.isEmpty()) toast(ctx, "לא זוהו פנים בתמונה — אפשר לטשטש ידנית במברשת")
+        }
+    }
+
+    // live preview of the pixelation while the blur tool is open
+    LaunchedEffect(tool, base, faceSel, blurStrokes.size, blurStrength, blurTick) {
+        val b = base
+        blurPreview = if (tool == 4 && b != null && blurActive) withContext(Dispatchers.IO) {
+            try { blurredBitmap(b, faceRects.filterIndexed { i, _ -> i in faceSel }, blurStrokes.toList(), blurStrength) }
+            catch (_: Exception) { null }
+        } else null
+    }
+
+    /** Final picture: geometry + crop + colours + blur + drawing */
     fun render(): Bitmap {
         val b0 = base!!
         val l = (crop.left * b0.width).toInt(); val t = (crop.top * b0.height).toInt()
@@ -186,6 +225,12 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
         val out = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
         val c = android.graphics.Canvas(out)
         c.drawBitmap(b, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(colorMatrix(bright, contrast, sat, warmth, filter)) })
+        if (blurActive) {
+            // blur coordinates are in the uncropped picture; crop is applied
+            // before entering the blur tool, and cropping later clears blur
+            val blurred = blurredBitmap(out, faceRects.filterIndexed { i, _ -> i in faceSel }, blurStrokes.toList(), blurStrength)
+            if (blurred !== out) { c.drawBitmap(blurred, 0f, 0f, null); blurred.recycle() }
+        }
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
         for (st in strokes) {
             p.color = st.color; p.strokeWidth = st.width * out.width
@@ -258,14 +303,15 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
             TextButton(enabled = history.isNotEmpty(), onClick = { base = history.removeAt(history.lastIndex); crop = Rect(0f, 0f, 1f, 1f) }) { Text("↶ ביטול", color = if (history.isNotEmpty()) Color.White else Color.Gray) }
             TextButton(enabled = changed, onClick = {
                 history.firstOrNull()?.let { base = it }; history.clear()
-                bright = 0f; contrast = 0f; sat = 0f; warmth = 0f; filter = 0; strokes.clear(); crop = Rect(0f, 0f, 1f, 1f)
+                bright = 0f; contrast = 0f; sat = 0f; warmth = 0f; filter = 0; strokes.clear(); clearBlur(); crop = Rect(0f, 0f, 1f, 1f)
             }) { Text("איפוס", color = if (changed) Color.White else Color.Gray) }
             Spacer(Modifier.weight(1f))
             Box {
                 Button(enabled = changed && !saving && base != null, onClick = { saveMenu = true }) { Text(if (saving) "שומר…" else "שמירה") }
                 DropdownMenu(saveMenu, { saveMenu = false }) {
                     DropdownMenuItem({ Text("שמירה כעותק חדש") }, { saveMenu = false; saveCopy() })
-                    DropdownMenuItem({ Text("החלפת התמונה המקורית") }, { saveMenu = false; replaceOriginal() })
+                    // with blur the original must stay untouched — copy only
+                    if (!blurActive) DropdownMenuItem({ Text("החלפת התמונה המקורית") }, { saveMenu = false; replaceOriginal() })
                 }
             }
         }
@@ -281,7 +327,7 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
             val wDp = with(density) { w.toDp() }; val hDp = with(density) { h.toDp() }
             val cm = remember(bright, contrast, sat, warmth, filter) { androidx.compose.ui.graphics.ColorMatrix(colorMatrix(bright, contrast, sat, warmth, filter).array) }
             Box(Modifier.size(wDp, hDp)) {
-                Image(b.asImageBitmap(), null, contentScale = ContentScale.FillBounds, colorFilter = ColorFilter.colorMatrix(cm), modifier = Modifier.fillMaxSize())
+                Image((if (tool == 4) blurPreview else null)?.asImageBitmap() ?: b.asImageBitmap(), null, contentScale = ContentScale.FillBounds, colorFilter = ColorFilter.colorMatrix(cm), modifier = Modifier.fillMaxSize())
                 // drawing layer
                 Canvas(Modifier.fillMaxSize().then(if (tool == 3) Modifier.pointerInput(penColor, penSize) {
                     detectDragGestures(
@@ -296,6 +342,41 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
                         val path = Path()
                         st.pts.forEachIndexed { i, o -> if (i == 0) path.moveTo(o.x * size.width, o.y * size.height) else path.lineTo(o.x * size.width, o.y * size.height) }
                         drawPath(path, Color(st.color), style = Stroke(width = st.width * size.width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+                }
+                // blur layer: face boxes to tap, or a manual brush
+                if (tool == 4) Canvas(Modifier.fillMaxSize().then(
+                    if (blurMode == 0) Modifier.pointerInput(faceRects) {
+                        detectTapGestures { o ->
+                            val idx = faceRects.indexOfFirst { r ->
+                                o.x in (r.left * w)..(r.right * w) && o.y in (r.top * h)..(r.bottom * h)
+                            }
+                            if (idx >= 0) faceSel = if (idx in faceSel) faceSel - idx else faceSel + idx
+                        }
+                    } else Modifier.pointerInput(brushSize) {
+                        detectDragGestures(
+                            onDragStart = { o -> blurStrokes += BlurStroke(brushSize, listOf(Offset(o.x / w, o.y / h))) },
+                            onDrag = { ch, _ ->
+                                val last = blurStrokes.lastOrNull() ?: return@detectDragGestures
+                                blurStrokes[blurStrokes.lastIndex] = last.copy(pts = last.pts + Offset(ch.position.x / w, ch.position.y / h))
+                            },
+                            onDragEnd = { blurTick++ },
+                        )
+                    }
+                )) {
+                    faceRects.forEachIndexed { i, r ->
+                        val sel = i in faceSel
+                        drawRect(
+                            if (sel) Color(0xFF4CAF50) else Color(0xFFBBBBBB),
+                            Offset(r.left * size.width, r.top * size.height),
+                            Size(r.width * size.width, r.height * size.height),
+                            style = Stroke(if (sel) 3f else 2f),
+                        )
+                    }
+                    if (blurMode == 1) for (st in blurStrokes) {
+                        val path = Path()
+                        st.pts.forEachIndexed { i, o -> if (i == 0) path.moveTo(o.x * size.width, o.y * size.height) else path.lineTo(o.x * size.width, o.y * size.height) }
+                        drawPath(path, Color(0x66FFFFFF), style = Stroke(width = st.width * size.width, cap = StrokeCap.Round, join = StrokeJoin.Round))
                     }
                 }
                 // crop frame
@@ -380,6 +461,37 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
                         }
                     }
                 }
+                4 -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EdBtn(if (blurMode == 0) "🫥 פנים אוטומטי ✓" else "🫥 פנים אוטומטי") { blurMode = 0 }
+                        EdBtn(if (blurMode == 1) "🖌️ מברשת ידנית ✓" else "🖌️ מברשת ידנית") { blurMode = 1 }
+                        Spacer(Modifier.weight(1f))
+                        if (blurMode == 0 && faceRects.isNotEmpty()) {
+                            TextButton(onClick = { faceSel = faceRects.indices.toSet() }) { Text("בחר הכל") }
+                            TextButton(onClick = { faceSel = emptySet() }) { Text("נקה") }
+                        }
+                        if (blurMode == 1) TextButton(enabled = blurStrokes.isNotEmpty(),
+                            onClick = { blurStrokes.removeAt(blurStrokes.lastIndex); blurTick++ }) { Text("↶ משיכה אחרונה") }
+                    }
+                    Text(
+                        when {
+                            blurMode == 1 -> "גרור אצבע על האזור הרגיש (לוחית, מסמך, פנים) כדי לטשטש אותו"
+                            !facesChecked -> "מזהה פנים בטלפון…"
+                            faceRects.isEmpty() -> "לא זוהו פנים בתמונה — אפשר לטשטש ידנית במברשת"
+                            else -> "זוהו ${faceRects.size} פנים · נבחרו ${faceSel.size} לטשטוש · לחיצה על פנים בוחרת או מבטלת"
+                        },
+                        color = Color(0xFFAAAAAA), fontSize = 12.sp,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("עוצמה", color = Color.White, fontSize = 13.sp, modifier = Modifier.width(48.dp))
+                        Slider(blurStrength, { blurStrength = it }, valueRange = 0f..1f, modifier = Modifier.weight(1f))
+                    }
+                    if (blurMode == 1) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("מברשת", color = Color.White, fontSize = 13.sp, modifier = Modifier.width(48.dp))
+                        Slider(brushSize, { brushSize = it }, valueRange = 0.03f..0.22f, modifier = Modifier.weight(1f))
+                    }
+                    Text("השמירה כעותק חדש בלבד — התמונה המקורית לא נדרסת", color = Color(0xFFAAAAAA), fontSize = 12.sp)
+                }
                 else -> {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         listOf(Color.Red, Color(0xFFFFC107), Color(0xFF4CAF50), Color(0xFF2196F3), Color.White, Color.Black).forEach { c ->
@@ -396,9 +508,9 @@ fun EditorScreen(act: MainActivity, s: Screen.Editor) {
             }
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                listOf("✂️ חיתוך" to 0, "🎚️ התאמות" to 1, "🎨 פילטרים" to 2, "✏️ ציור" to 3).forEach { (t, i) ->
-                    Text(t, color = if (tool == i) Color.White else Color(0xFF999999), fontWeight = if (tool == i) FontWeight.Bold else FontWeight.Normal,
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { if (tool == 0 && i != 0) applyCrop(); tool = i }.padding(horizontal = 10.dp, vertical = 8.dp))
+                listOf("✂️ חיתוך" to 0, "🎚️ התאמות" to 1, "🎨 פילטרים" to 2, "✏️ ציור" to 3, "🫥 טשטוש" to 4).forEach { (t, i) ->
+                    Text(t, color = if (tool == i) Color.White else Color(0xFF999999), fontSize = 13.sp, fontWeight = if (tool == i) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { if (tool == 0 && i != 0) applyCrop(); tool = i; if (i == 4) enterBlur() }.padding(horizontal = 6.dp, vertical = 8.dp))
                 }
             }
         }

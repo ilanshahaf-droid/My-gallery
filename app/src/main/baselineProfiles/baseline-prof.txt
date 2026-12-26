@@ -1,0 +1,13 @@
+# Stage 4: hand-written startup profile (no device/emulator available to
+# generate one). Covers the launch path and the first gallery screen;
+# AndroidX/Compose libraries ship their own profiles, merged by AGP.
+# Installed by androidx.profileinstaller.
+HSPLcom/ilan/gallery/MainActivity;-><init>()V
+HSPLcom/ilan/gallery/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/ilan/gallery/MainActivity;->onResume()V
+HSPLcom/ilan/gallery/PickerActivity;-><init>()V
+HSPLcom/ilan/gallery/PickerActivity;->onCreate(Landroid/os/Bundle;)V
+Lcom/ilan/gallery/MainActivity;
+Lcom/ilan/gallery/PickerActivity;
+Lcom/ilan/gallery/Repo;
+Lcom/ilan/gallery/Prefs;

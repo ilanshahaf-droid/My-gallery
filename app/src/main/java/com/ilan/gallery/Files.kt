@@ -220,6 +220,62 @@ object FileRepo {
 
     var pendingApk: File? = null
 
+    private fun signerDigests(info: android.content.pm.PackageInfo): Set<String> = try {
+        val certs = info.signingInfo?.let {
+            if (it.hasMultipleSigners()) it.apkContentsSigners else it.signingCertificateHistory
+        } ?: emptyArray()
+        certs.map { c ->
+            java.security.MessageDigest.getInstance("SHA-256").digest(c.toByteArray())
+                .joinToString("") { b -> "%02x".format(b) }
+        }.toSet()
+    } catch (_: Exception) { emptySet() }
+
+    /**
+     * Stage 3: before handing an APK to the system installer, show what it is —
+     * app name, package, version, new install vs update, and whether the signer
+     * matches the installed copy — and let the user confirm or cancel.
+     */
+    private fun confirmInstall(ctx: Context, f: File) {
+        val pm = ctx.packageManager
+        val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+        val archive = try { pm.getPackageArchiveInfo(f.absolutePath, flags) } catch (_: Exception) { null }
+        val msg = StringBuilder()
+        if (archive == null) {
+            msg.append("לא ניתן לקרוא את פרטי קובץ ההתקנה (ייתכן שהוא פגום או בפורמט חבילה).\n\nקובץ: ${f.name}")
+        } else {
+            archive.applicationInfo?.let { it.sourceDir = f.absolutePath; it.publicSourceDir = f.absolutePath }
+            val label = try { archive.applicationInfo?.loadLabel(pm)?.toString() } catch (_: Exception) { null }
+            msg.append("אפליקציה: ${label?.ifBlank { null } ?: archive.packageName}\n")
+            msg.append("חבילה: ${archive.packageName}\n")
+            msg.append("גרסה: ${archive.versionName ?: "?"} (${archive.longVersionCode})\n\n")
+            val installed = try { pm.getPackageInfo(archive.packageName, flags) } catch (_: Exception) { null }
+            if (installed == null) {
+                msg.append("התקנה חדשה — האפליקציה לא מותקנת בטלפון.")
+            } else {
+                val rel = when {
+                    archive.longVersionCode > installed.longVersionCode -> "עדכון לגרסה המותקנת"
+                    archive.longVersionCode < installed.longVersionCode -> "⚠️ גרסה ישנה מהמותקנת (שנמוך)"
+                    else -> "אותה גרסה כמו המותקנת (התקנה מחדש)"
+                }
+                msg.append("$rel: ${installed.versionName ?: "?"} (${installed.longVersionCode})\n")
+                val a = signerDigests(archive); val b = signerDigests(installed)
+                msg.append(when {
+                    a.isNotEmpty() && a == b -> "החותם תואם לגרסה המותקנת ✓"
+                    a.isEmpty() || b.isEmpty() -> "⚠️ לא ניתן לאמת את החותם מול הגרסה המותקנת"
+                    else -> "⚠️ החותם שונה מהגרסה המותקנת — ההתקנה כעדכון תיכשל, וזה סימן אזהרה"
+                })
+            }
+        }
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle("להתקין את הקובץ?")
+            .setMessage(msg.toString())
+            .setPositiveButton("התקנה") { _, _ ->
+                try { installApk(ctx, f) } catch (_: Exception) { toast(ctx, "לא ניתן לפתוח את קובץ ההתקנה") }
+            }
+            .setNegativeButton("ביטול", null)
+            .show()
+    }
+
     /** Installation files: Android requires the app that opens them to be allowed to install apps (asked once) */
     private fun installApk(ctx: Context, f: File) {
         if (!ctx.packageManager.canRequestPackageInstalls()) {
@@ -234,7 +290,8 @@ object FileRepo {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** After returning from the permission screen: continue the installation that was waiting */
+    /** After returning from the permission screen: continue the installation that was waiting
+     *  (the user already confirmed the details dialog before being sent to settings) */
     fun resumeApk(ctx: Context) {
         val f = pendingApk ?: return
         if (ctx.packageManager.canRequestPackageInstalls()) installApk(ctx, f) else pendingApk = null
@@ -242,7 +299,7 @@ object FileRepo {
 
     fun open(ctx: Context, f: File, chooser: Boolean = false) {
         if (f.name.endsWith(".apk", true) || f.name.endsWith(".apks", true)) {
-            try { installApk(ctx, f) } catch (e: Exception) { toast(ctx, "לא ניתן לפתוח את קובץ ההתקנה") }
+            try { confirmInstall(ctx, f) } catch (e: Exception) { toast(ctx, "לא ניתן לפתוח את קובץ ההתקנה") }
             return
         }
         try {

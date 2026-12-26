@@ -1,6 +1,10 @@
 package com.ilan.gallery
 
 import android.Manifest
+import android.app.RecoverableSecurityException
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.os.Environment
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.os.Build
@@ -63,6 +67,11 @@ sealed class Screen {
     data class Range(val start: Long, val end: Long, val title: String) : Screen() { val grid = LazyGridState() }
     data object Vault : Screen()
     data object Backup : Screen()
+    data object Trash : Screen()
+    data object OnThisDay : Screen()
+    data class Slideshow(val ids: List<Long>, val title: String, val start: Int = 0) : Screen()
+    data object Places : Screen()
+    data class Place(val name: String, val ids: List<Long>) : Screen() { val grid = LazyGridState() }
     data class VideoEdit(val id: Long) : Screen()
 }
 
@@ -265,20 +274,58 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleMsRedirect(intent)
         handleMemoriesRedirect(intent)
         handleLink(intent)
     }
 
-    /** Opened from סדר יום (photos of a day/event) or from the monthly clean-up notification */
+    /** Who sent us this intent, when Android tells us (null = unknown, e.g. launcher) */
+    private fun referrerPkg(): String? = try { referrer?.host } catch (_: Exception) { null }
+
+    /** Opened from סדר יום (photos of a day/event) or from the monthly clean-up notification.
+     *  Stage 3: a known caller that is not סדר יום / ourselves is refused, and every
+     *  extra is sanitized — sane date range, short title, shared-storage paths only.
+     *  A refused or malformed request says so instead of failing quietly. */
     private fun handleLink(i: android.content.Intent?) {
         if (i == null) return
+        val caller = referrerPkg()
         if (i.action == "com.ilan.gallery.SHOW_RANGE") {
-            val s = i.getLongExtra("start", 0L); val e = i.getLongExtra("end", 0L)
             i.action = null
-            if (e > s) { tab = 0; stack = listOf(Screen.Home, Screen.Range(s, e, i.getStringExtra("title").orEmpty())) }
+            if (caller == null || caller == "com.ilan.reminders" || caller == packageName) {
+                val s = i.getLongExtra("start", 0L); val e = i.getLongExtra("end", 0L)
+                val now = System.currentTimeMillis()
+                val sane = s in 946_684_800_000L..(now + 5L * 365 * 86_400_000L) &&
+                    e > s && e - s <= 5L * 365 * 86_400_000L
+                if (sane) {
+                    val title = i.getStringExtra("title").orEmpty()
+                        .filter { !it.isISOControl() }.trim().take(80)
+                    tab = 0; stack = listOf(Screen.Home, Screen.Range(s, e, title))
+                } else toast(this, "טווח התאריכים מהיומן לא תקין")
+            } else toast(this, "הבקשה לפתיחת תמונות נדחתה")
         }
-        if (i.getStringExtra("open") == "cleanup") { i.removeExtra("open"); tab = 0; stack = listOf(Screen.Home, Screen.Cleanup) }
+        if (i.getStringExtra("open") == "cleanup") {
+            i.removeExtra("open")
+            // only our own monthly-reminder notification opens the clean-up screen
+            if (caller == null || caller == packageName) { tab = 0; stack = listOf(Screen.Home, Screen.Cleanup) }
+        }
+        // our own notification / widget / app shortcuts (launcher: caller == null)
+        when (i.getStringExtra("open")) {
+            "onthisday", "trash", "search", "vault", "gallery", "places" -> {
+                val open = i.getStringExtra("open"); i.removeExtra("open")
+                if (caller == null || caller == packageName) {
+                    tab = 0
+                    stack = when (open) {
+                        "onthisday" -> listOf(Screen.Home, Screen.OnThisDay)
+                        "trash" -> listOf(Screen.Home, Screen.Trash)
+                        "search" -> listOf(Screen.Home, Screen.Search())
+                        "vault" -> listOf(Screen.Home, Screen.Vault)
+                        "places" -> listOf(Screen.Home, Screen.Places)
+                        else -> listOf(Screen.Home)
+                    }
+                }
+            }
+        }
         // as the default app for downloads / folders
         if (i.action == android.app.DownloadManager.ACTION_VIEW_DOWNLOADS) {
             i.action = null
@@ -293,7 +340,9 @@ class MainActivity : ComponentActivity() {
                     if (id.startsWith("primary:")) FileRepo.root.absolutePath + "/" + id.removePrefix("primary:") else null
                 } catch (_: Exception) { null }
             }
-            openInFiles(path?.let { File(it) } ?: File(FileRepo.root, android.os.Environment.DIRECTORY_DOWNLOADS))
+            // shared storage only — never the app's private data or Android/data|obb
+            val dir = path?.let { SharedPaths.allowed(this, File(it)) }?.takeIf { it.isDirectory }
+            openInFiles(dir ?: File(FileRepo.root, android.os.Environment.DIRECTORY_DOWNLOADS))
         }
     }
 
@@ -484,7 +533,18 @@ class MainActivity : ComponentActivity() {
 
     private val trashLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         if (r.resultCode == RESULT_OK) { afterTrash?.invoke(); reload() }
+        else { toast(this, "המחיקה בוטלה או שהמערכת סירבה — הפריט נשאר"); reload() }
         afterTrash = null
+    }
+
+    // robust deletion of unreadable rows, stage by stage (see trash())
+    private var brokenPending: List<MediaItem> = emptyList()
+    private var brokenNormal: List<MediaItem> = emptyList()
+    private var brokenAfter: (() -> Unit)? = null
+    private var brokenStage = 0   // 1 = consent (RecoverableSecurity), 2 = createDeleteRequest
+    private var brokenReason = ""
+    private val brokenLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        continueBrokenDelete(r.resultCode)
     }
 
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -557,20 +617,12 @@ class MainActivity : ComponentActivity() {
             sp.edit().putInt("last_done", done).apply()
             GPhotosWorker.schedule(this@MainActivity, 10)
             CleanupReminder.schedule(this@MainActivity)
-            askExtras()
+            OnThisDayWorker.schedule(this@MainActivity)
         }
     }
 
-    private val extrasPerm = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { CalNames.names = emptyMap() }
-    /** Once: diary (names for trips) + notifications (monthly clean-up reminder) */
-    private fun askExtras() {
-        val sp = getSharedPreferences("guard", MODE_PRIVATE)
-        if (sp.getBoolean("asked_extras", false)) return
-        sp.edit().putBoolean("asked_extras", true).apply()
-        val need = listOfNotNull(Manifest.permission.READ_CALENDAR, if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null)
-            .filter { !granted(it) }
-        if (need.isNotEmpty()) try { extrasPerm.launch(need.toTypedArray()) } catch (_: Exception) {}
-    }
+    // Stage 3: calendar / notification permissions are asked in context
+    // (trips row, settings switches), not together on first launch.
 
     fun reload(delayMs: Long = 0) {
         reloadJob?.cancel()
@@ -603,15 +655,188 @@ class MainActivity : ComponentActivity() {
         permLauncher.launch(perms)
     }
 
-    /** Moves photos to the phone's recycle bin (Android asks for confirmation) */
-    fun trash(items: List<MediaItem>, after: () -> Unit = {}) {
-        if (items.isEmpty()) return
+    /** A row whose file cannot actually be read/decoded — pending, empty,
+     *  missing, or corrupt with a plausible size (Coil fails on it too).
+     *  Such rows get the robust deletion path, not the trash request. */
+    private fun looksBroken(m: MediaItem): Boolean {
+        if (m.unreadable) return true
+        return try {
+            val stream = contentResolver.openInputStream(m.uri) ?: return true
+            stream.use { input ->
+                if (m.isVideo) {
+                    val r = MediaMetadataRetriever()
+                    try {
+                        r.setDataSource(this, m.uri)
+                        r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION) == null &&
+                            r.getFrameAtTime(0) == null
+                    } catch (_: Exception) { true } finally { try { r.release() } catch (_: Exception) {} }
+                } else {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeStream(input, null, opts)
+                    opts.outWidth <= 0 || opts.outHeight <= 0
+                }
+            }
+        } catch (_: Exception) { true }
+    }
+
+    private fun rowExists(m: MediaItem): Boolean = try {
+        contentResolver.query(m.uri, arrayOf(android.provider.BaseColumns._ID), null, null, null)
+            ?.use { it.moveToFirst() } ?: false
+    } catch (_: Exception) { false }
+
+    /** Direct row deletion, every route: item URI, then the Files
+     *  collection by id, then the file itself when all-files access is on.
+     *  Returns (removed, consentIntentSender, exactReason). */
+    private fun tryDeleteRow(m: MediaItem): Triple<Boolean, android.content.IntentSender?, String> {
+        var reason = ""
+        try {
+            if (contentResolver.delete(m.uri, null, null) > 0) return Triple(true, null, "")
+            reason = "המערכת החזירה 0 שורות נמחקו"
+        } catch (e: RecoverableSecurityException) {
+            return Triple(false, e.userAction.actionIntent.intentSender,
+                "נדרש אישור מערכת: ${e.message ?: ""}")
+        } catch (e: Exception) {
+            reason = "${e.javaClass.simpleName}: ${e.message ?: ""}"
+        }
+        // Files collection by id (orphan rows sometimes only die this way)
+        try {
+            val files = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            if (contentResolver.delete(files, "${android.provider.BaseColumns._ID}=?",
+                    arrayOf(m.id.toString())) > 0) return Triple(true, null, "")
+        } catch (e: RecoverableSecurityException) {
+            return Triple(false, e.userAction.actionIntent.intentSender,
+                "נדרש אישור מערכת: ${e.message ?: ""}")
+        } catch (e: Exception) {
+            reason += " | Files: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+        }
+        // the file itself, when all-files access is granted
+        if (m.data.isNotBlank() && Environment.isExternalStorageManager()) {
+            try {
+                val f = File(m.data)
+                if (!f.exists() || f.delete()) {
+                    try { contentResolver.delete(m.uri, null, null) } catch (_: Exception) {}
+                    if (!rowExists(m)) return Triple(true, null, "")
+                    reason += " | הקובץ נמחק אבל הרשומה נשארה"
+                } else reason += " | מחיקת הקובץ ${m.data} נכשלה"
+            } catch (e: Exception) {
+                reason += " | קובץ: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+            }
+        }
+        return Triple(!rowExists(m), null, reason)
+    }
+
+    private fun finishBrokenDelete() {
+        val normal = brokenNormal; val after = brokenAfter
+        brokenPending = emptyList(); brokenNormal = emptyList(); brokenAfter = null; brokenStage = 0
+        if (normal.isEmpty()) { after?.invoke(); reload() }
+        else trashNormal(normal, after ?: {})
+    }
+
+    /** After a consent/delete-request round: verify, escalate, or report
+     *  the exact reason the row is still there. */
+    private fun continueBrokenDelete(resultCode: Int) {
+        lifecycleScope.launch {
+            val left = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                brokenPending.filter { rowExists(it) }
+            }
+            if (left.isEmpty()) {
+                toast(this@MainActivity, "הרשומה הלא־קריאה נמחקה")
+                finishBrokenDelete(); return@launch
+            }
+            if (brokenStage == 1) {
+                // consent round did not remove it: system delete request
+                brokenPending = left; brokenStage = 2
+                try {
+                    val pi = MediaStore.createDeleteRequest(contentResolver, left.map { it.uri })
+                    brokenLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                    return@launch
+                } catch (e: Exception) {
+                    brokenReason = "בקשת מחיקה של המערכת נכשלה: ${e.javaClass.simpleName}: ${e.message ?: ""}"
+                }
+            }
+            // last resort: file + row again, then report exactly
+            val still = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                left.map { m -> m to tryDeleteRow(m) }.filter { !it.second.first }
+            }
+            if (still.isEmpty()) toast(this@MainActivity, "הרשומה הלא־קריאה נמחקה")
+            else {
+                val why = when {
+                    resultCode != RESULT_OK -> "האישור במערכת בוטל או נדחה"
+                    brokenReason.isNotBlank() -> brokenReason
+                    else -> still.first().second.third.ifBlank { "המערכת אישרה אבל הרשומה נשארה" }
+                }
+                toast(this@MainActivity,
+                    "לא ניתן למחוק את ${still.first().first.name}: $why")
+            }
+            finishBrokenDelete()
+        }
+    }
+
+    private fun trashNormal(items: List<MediaItem>, after: () -> Unit) {
         try {
             val pi = MediaStore.createTrashRequest(contentResolver, items.map { it.uri }, true)
             afterTrash = after
             trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
         } catch (e: Exception) {
-            toast(this, "לא ניתן להעביר לסל המיחזור")
+            try {
+                val pi = MediaStore.createDeleteRequest(contentResolver, items.map { it.uri })
+                afterTrash = after
+                trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+            } catch (e2: Exception) {
+                toast(this, "המערכת סירבה למחוק: ${e2.javaClass.simpleName}: ${e2.message ?: e.message ?: "סיבה לא ידועה"}")
+                reload()
+            }
+        }
+    }
+
+    /**
+     * Moves photos to the phone's recycle bin (Android asks for
+     * confirmation). Unreadable rows — pending/empty/missing, and also
+     * corrupt files with a normal size that Coil cannot decode — often
+     * cannot be trashed, so they take a robust path, in order: direct
+     * row deletion (item URI, Files collection, the file itself with
+     * all-files access); system consent when Android demands it
+     * (RecoverableSecurityException); a system delete request; and
+     * verification after every round. Every failure is reported with the
+     * system's exact reason, never silently and never generically.
+     */
+    fun trash(items: List<MediaItem>, after: () -> Unit = {}) {
+        if (items.isEmpty()) return
+        lifecycleScope.launch {
+            val (broken, normal) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                items.partition { looksBroken(it) }
+            }
+            if (broken.isEmpty()) { trashNormal(normal, after); return@launch }
+            val results = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                broken.map { m -> m to tryDeleteRow(m) }
+            }
+            val removed = results.count { it.second.first }
+            if (removed > 0) toast(this@MainActivity,
+                if (removed == 1) "הרשומה הלא־קריאה נמחקה" else "$removed רשומות לא־קריאות נמחקו")
+            val left = results.filter { !it.second.first }
+            if (left.isEmpty()) {
+                if (normal.isEmpty()) { after(); reload() } else trashNormal(normal, after)
+                return@launch
+            }
+            brokenPending = left.map { it.first }
+            brokenNormal = normal
+            brokenAfter = after
+            brokenReason = left.first().second.third
+            val consent = left.firstNotNullOfOrNull { it.second.second }
+            try {
+                if (consent != null) {
+                    brokenStage = 1
+                    brokenLauncher.launch(IntentSenderRequest.Builder(consent).build())
+                } else {
+                    brokenStage = 2
+                    val pi = MediaStore.createDeleteRequest(contentResolver, brokenPending.map { it.uri })
+                    brokenLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                }
+            } catch (e: Exception) {
+                toast(this@MainActivity,
+                    "לא ניתן למחוק את ${brokenPending.first().name}: ${e.javaClass.simpleName}: ${e.message ?: brokenReason}")
+                finishBrokenDelete()
+            }
         }
     }
 }
@@ -637,6 +862,11 @@ fun Root(act: MainActivity) {
         is Screen.Range -> RangeScreen(act, top)
         Screen.Vault -> VaultScreen(act)
         Screen.Backup -> BackupScreen(act)
+        Screen.Trash -> TrashScreen(act)
+        Screen.OnThisDay -> OnThisDayScreen(act)
+        is Screen.Slideshow -> SlideshowScreen(act, top)
+        Screen.Places -> PlacesScreen(act)
+        is Screen.Place -> PlaceScreen(act, top)
         is Screen.VideoEdit -> VideoEditScreen(act, top)
         is Screen.PersonView -> PersonScreen(act, top)
     }
@@ -664,7 +894,7 @@ fun PermissionScreen(onAsk: () -> Unit) {
         Text("התמונות והקבצים שלי", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(
-            "כדי להציג ולסדר את התמונות והסרטונים צריך גישה אליהם.\nהמיון נעשה בטלפון בלבד, ושום תמונה לא נשלחת לשום מקום.",
+            "כדי להציג ולסדר את התמונות והסרטונים צריך גישה אליהם.\nהמיון נעשה בטלפון, ותמונות לא נשלחות החוצה בלי שתבחר. שמות מקומות מגיעים משירות המערכת.",
             textAlign = TextAlign.Center, color = Muted,
         )
         Spacer(Modifier.height(24.dp))

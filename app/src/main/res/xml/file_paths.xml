@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Stage 1: root-path "." removed — it let FileProvider hand out URIs for
+     any file on the device, including this app's private data (preferences
+     with cloud tokens, the analysis database). Stage 2: locked-folder files are encrypted and never
+     shared directly; sharing decrypts a copy into the share cache.
+     external-path stays: the file manager, the file picker and APK install
+     share/open files the user picked anywhere in shared storage, which is
+     the app's core job; those URIs are only granted per user action. -->
 <paths>
     <external-path name="storage" path="." />
-    <files-path name="vault" path="vault/" />
     <cache-path name="share" path="share/" />
     <cache-path name="drive" path="drive/" />
-    <!-- SD card and other volumes -->
-    <root-path name="root" path="." />
 </paths>
