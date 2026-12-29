@@ -382,6 +382,9 @@ private fun buildEntries(items: List<MediaItem>, group: Int): List<GridEntry> {
     val out = ArrayList<GridEntry>(items.size + 64)
     if (group == 2) { items.forEachIndexed { i, m -> out += GridEntry.Cell(m, i) }; return out }
     val cal = Calendar.getInstance()
+    // header keys must be unique even when the list is not sorted by date (e.g. by size)
+    val used = HashMap<String, Int>()
+    fun uniq(k: String): String { val n = used.getOrDefault(k, 0); used[k] = n + 1; return if (n == 0) k else "$k#$n" }
     fun monthKey(ms: Long): Int { cal.timeInMillis = ms; return cal.get(Calendar.YEAR) * 100 + cal.get(Calendar.MONTH) }
     fun dayKey(ms: Long): Int { cal.timeInMillis = ms; return cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR) }
     var i = 0
@@ -389,14 +392,14 @@ private fun buildEntries(items: List<MediaItem>, group: Int): List<GridEntry> {
         val mk = monthKey(items[i].date)
         var j = i
         while (j < items.size && monthKey(items[j].date) == mk) j++
-        out += GridEntry.Header("m$mk", monthLabel(items[i].date), true, items.subList(i, j).map { it.id })
+        out += GridEntry.Header(uniq("m$mk"), monthLabel(items[i].date), true, items.subList(i, j).map { it.id })
         if (group == 0) {
             var d = i
             while (d < j) {
                 val dk = dayKey(items[d].date)
                 var e = d
                 while (e < j && dayKey(items[e].date) == dk) e++
-                out += GridEntry.Header("d$dk", dayLabel(items[d].date), false, items.subList(d, e).map { it.id })
+                out += GridEntry.Header(uniq("d$dk"), dayLabel(items[d].date), false, items.subList(d, e).map { it.id })
                 for (k in d until e) out += GridEntry.Cell(items[k], k)
                 d = e
             }
@@ -426,8 +429,9 @@ fun MediaGrid(
     onOpen: (Int) -> Unit,
     modifier: Modifier = Modifier,
     empty: String = "אין כאן עדיין תמונות",
+    grouped: Boolean = true,
 ) {
-    val group = Prefs.gGroup
+    val group = if (grouped) Prefs.gGroup else 2
     val entries = remember(items, group) { buildEntries(items, group) }
     val haptic = LocalHapticFeedback.current
     if (items.isEmpty()) {

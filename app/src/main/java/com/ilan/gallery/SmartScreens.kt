@@ -352,7 +352,7 @@ fun CleanupScreen(act: MainActivity, s: Screen.Cleanup) {
                 }
             }
             else -> Box(Modifier.weight(1f)) {
-                MediaGrid(videos, s.grid2, selected, { selected = it }, { i -> act.go(Screen.Viewer(videos.map { it.id }, i)) }, empty = "אין סרטונים מעל 100MB")
+                MediaGrid(videos, s.grid2, selected, { selected = it }, { i -> act.go(Screen.Viewer(videos.map { it.id }, i)) }, empty = "אין סרטונים מעל 100MB", grouped = false)
             }
         }
         Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
